@@ -5,7 +5,7 @@ import { Button } from "@/components/ui-elements/button";
 import { Metadata } from "next";
 
 export const metadata: Metadata = {
-  title: "Nút bấm - Pizza & Pasta Inn Admin",
+  title: "Nút bấm - Pizza Genie Admin",
 };
 
 export default function Page() {

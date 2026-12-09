@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import Image from 'next/image';
-import { ArrowLeft, MapPin, Phone, Mail, User, Clock, FileText, CreditCard, Store, Truck, Package, QrCode, AlertTriangle, RotateCcw, BookOpen, Bell, Trash2, Ticket, Award, Printer, ChevronDown } from 'lucide-react';
+import { ArrowLeft, MapPin, Phone, Mail, User, Clock, FileText, CreditCard, Store, Truck, Package, QrCode, AlertTriangle, RotateCcw, BookOpen, Bell, Trash2, Ticket, Printer, ChevronDown } from 'lucide-react';
 import { formatPrice } from '@/lib/utils';
 import { printOrderReceipt } from '@/lib/printReceipt';
 import { shouldBypassNextImageOptimization } from '@/lib/image';
@@ -11,6 +11,7 @@ import { useCartStore } from '@/store/cartStore';
 import { useOrderStore } from '@/store/orderStore';
 import { useAuthStore } from '@/store/authStore';
 import { useUI } from '@/components/UIProvider';
+import { useDialog } from '@/components/ui/dialog-provider';
 import AddressPickerVN from '@/components/AddressPickerVN';
 import PizzaTracker, { PizzaTrackerOrder } from '@/components/PizzaTracker';
 import { API_BASE } from '@/lib/config';
@@ -169,7 +170,13 @@ function DeliveryMethodSection({
                       </span>
                     )}
                     {activeAddress?.is_default && (
-                      <span className="bg-[#cd3645]/15 border border-[#cd3645]/40 text-[#f87171] text-[10px] px-2 py-0.5 rounded font-bold uppercase tracking-wider">
+                      <span
+                        className={`text-[10px] px-2 py-0.5 rounded font-bold uppercase tracking-wider border ${
+                          isLight
+                            ? 'bg-red-50 border-red-300 text-[#b91c1c]'
+                            : 'bg-[#cd3645]/15 border-[#cd3645]/40 text-[#f87171]'
+                        }`}
+                      >
                         {lang === 'en' ? 'Default' : 'Mặc định'}
                       </span>
                     )}
@@ -198,8 +205,8 @@ function DeliveryMethodSection({
               }`}
             >
               {isCalculatingDistance ? (
-                <div className="flex items-center gap-2 font-semibold text-[#10b981]">
-                  <span className="inline-block w-3.5 h-3.5 border-2 border-[#10b981] border-t-transparent rounded-full animate-spin" />
+                <div className={`flex items-center gap-2 font-semibold ${isLight ? 'text-[#047857]' : 'text-[#10b981]'}`}>
+                  <span className={`inline-block w-3.5 h-3.5 border-2 border-t-transparent rounded-full animate-spin ${isLight ? 'border-[#047857]' : 'border-[#10b981]'}`} />
                   <span>{lang === 'en' ? 'Finding nearest branch and calculating shipping fee...' : 'Đang xác định chi nhánh gần nhất và tính phí giao hàng...'}</span>
                 </div>
               ) : (
@@ -207,12 +214,12 @@ function DeliveryMethodSection({
                   <div className="flex flex-col gap-0.5">
                     <span className="font-bold">
                       {lang === 'en' ? 'Serving branch: ' : 'Chi nhánh phục vụ: '}
-                      <span className="text-[#10b981] font-extrabold">
+                      <span className={`font-extrabold ${isLight ? 'text-[#047857]' : 'text-[#10b981]'}`}>
                         {formData.nearest_store_name || (lang === 'en' ? 'Main Branch' : 'Chi nhánh trung tâm')}
                       </span>
                     </span>
                     {formData.distance ? (
-                      <span className={isLight ? 'text-[#5c4d3c]' : 'text-white/60'}>
+                      <span className={isLight ? 'text-[#4a3e30]' : 'text-white/60'}>
                         {lang === 'en' ? 'Estimated distance: ' : 'Khoảng cách ước tính: '}
                         <strong>{(formData.distance / 1000).toFixed(1)} km</strong>
                       </span>
@@ -224,7 +231,9 @@ function DeliveryMethodSection({
                         ? isLight
                           ? 'bg-amber-100 border-amber-300 text-amber-900'
                           : 'bg-amber-500/15 border-amber-500/30 text-[#f5c043]'
-                        : 'bg-[#10b981]/15 border-[#10b981]/30 text-[#10b981]'
+                        : isLight
+                          ? 'bg-emerald-50 border-emerald-300 text-[#047857]'
+                          : 'bg-[#10b981]/15 border-[#10b981]/30 text-[#10b981]'
                     }`}
                   >
                     {(formData.shipping_fee || 0) > 0
@@ -600,17 +609,16 @@ function NoteSection() {
 function OrderSummary() {
   const { items, totalItems, totalPrice } = useCartStore();
   const { formData, submitOrder, isSubmitting, updateFormData, error, setEmailVerified } = useOrderStore();
-  const { user, token } = useAuthStore();
+  const { user } = useAuthStore();
   const { theme, lang, td } = useUI();
   const isLight = theme === 'light';
   const [isMounted, setIsMounted] = useState(false);
 
-  // Voucher & Loyalty states
+  // Voucher states
   const [availableVouchers, setAvailableVouchers] = useState<any[]>([]);
   const [voucherInput, setVoucherInput] = useState(formData.voucher_code || '');
   const [voucherMessage, setVoucherMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [applyingVoucher, setApplyingVoucher] = useState(false);
-  const [loyaltyData, setLoyaltyData] = useState<any | null>(null);
 
   // OTP state for guest checkout
   const [showOtpModal, setShowOtpModal] = useState(false);
@@ -634,23 +642,6 @@ function OrderSummary() {
       .catch(() => {});
   }, []);
 
-  useEffect(() => {
-    if (!token) {
-      setLoyaltyData(null);
-      return;
-    }
-    fetch(`${API_BASE}/vouchers/loyalty`, {
-      headers: { Authorization: `Bearer ${token}` },
-    })
-      .then((r) => r.json())
-      .then((d) => {
-        if (d.success && d.data) {
-          setLoyaltyData(d.data);
-        }
-      })
-      .catch(() => {});
-  }, [token]);
-
   // Countdown timer
   useEffect(() => {
     if (countdown <= 0) return;
@@ -666,7 +657,7 @@ function OrderSummary() {
     formData.order_type === 'delivery' && hasDeliveryAddress ? (formData.shipping_fee || 0) : 0;
   const totalDiscount = Math.min(
     displayTotal + activeShippingFee,
-    (formData.voucher_discount || 0) + (formData.points_discount || 0)
+    formData.voucher_discount || 0
   );
   const finalTotal = Math.max(0, displayTotal + activeShippingFee - totalDiscount);
 
@@ -711,21 +702,6 @@ function OrderSummary() {
     setVoucherInput('');
     setVoucherMessage(null);
     updateFormData({ voucher_code: '', voucher_discount: 0 });
-  };
-
-  const handleToggleLoyaltyPoints = (checked: boolean) => {
-    if (!checked || !loyaltyData?.available_points) {
-      updateFormData({ redeem_points: 0, points_discount: 0 });
-      return;
-    }
-    const maxRedeemableByOrder = Math.floor(
-      Math.max(0, displayTotal + activeShippingFee - (formData.voucher_discount || 0)) / 1000
-    );
-    const pts = Math.min(loyaltyData.available_points, maxRedeemableByOrder);
-    updateFormData({
-      redeem_points: pts,
-      points_discount: pts * 1000,
-    });
   };
 
   // Send OTP to guest email
@@ -810,22 +786,27 @@ function OrderSummary() {
       useOrderStore.setState({ error: lang === 'en' ? 'Please enter phone number' : 'Vui lòng nhập số điện thoại' });
       return;
     }
-    if (!formData.customer_email) {
+    const effectiveEmail = (formData.customer_email || user?.email || '').trim();
+    if (!effectiveEmail) {
       useOrderStore.setState({ error: lang === 'en' ? 'Please enter email address' : 'Vui lòng nhập địa chỉ email' });
       return;
     }
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(formData.customer_email)) {
+    if (!emailRegex.test(effectiveEmail)) {
       useOrderStore.setState({ error: lang === 'en' ? 'Invalid email format' : 'Định dạng email không hợp lệ' });
       return;
+    }
+    if (effectiveEmail !== formData.customer_email) {
+      updateFormData({ customer_email: effectiveEmail });
     }
     if (formData.order_type === 'delivery' && !formData.customer_address) {
       useOrderStore.setState({ error: lang === 'en' ? 'Please enter or select a delivery address' : 'Vui lòng nhập hoặc chọn địa chỉ giao hàng' });
       return;
     }
 
-    // Logged-in user → submit directly
+    // Người dùng đã đăng nhập (Google / tài khoản) → đặt hàng trực tiếp, không cần xác thực OTP lại
     if (user) {
+      setEmailVerified(true);
       await submitOrder();
       return;
     }
@@ -862,7 +843,11 @@ function OrderSummary() {
             <div className="flex-1 min-w-0 flex flex-col justify-start text-left">
               <div className="flex items-start justify-between gap-2">
                 <h4 className="font-extrabold text-[14px] leading-snug checkout-text-primary">{td(item.name)}</h4>
-                <span className="font-extrabold text-[13.5px] text-[#f5c043] whitespace-nowrap shrink-0">
+                <span
+                  className={`font-extrabold text-[13.5px] whitespace-nowrap shrink-0 ${
+                    isLight ? 'text-[#a82e10]' : 'text-[#f5c043]'
+                  }`}
+                >
                   {formatPrice(item.price * item.quantity)}
                 </span>
               </div>
@@ -928,10 +913,14 @@ function OrderSummary() {
         ))}
       </div>
 
-      {/* Mã giảm giá (Voucher) & Đổi điểm thành viên */}
+      {/* Mã giảm giá (Voucher) */}
       <div className="checkout-divider-top mt-3 pt-3.5 mb-2 space-y-3">
         <div>
-          <label className="text-[11.5px] font-extrabold text-[#d4a017] uppercase tracking-wider flex items-center gap-1.5 mb-2">
+          <label
+            className={`text-[11.5px] font-extrabold uppercase tracking-wider flex items-center gap-1.5 mb-2 ${
+              isLight ? 'text-[#854d0e]' : 'text-[#f5c043]'
+            }`}
+          >
             <Ticket size={14} />
             <span>{lang === 'en' ? 'PROMO CODE / VOUCHER' : 'MÃ GIẢM GIÁ / VOUCHER'}</span>
           </label>
@@ -947,7 +936,11 @@ function OrderSummary() {
               <button
                 type="button"
                 onClick={handleRemoveVoucher}
-                className="px-3.5 py-2 rounded-xl text-xs font-extrabold border border-red-500/30 bg-red-500/10 text-red-500 hover:bg-red-500/20 transition cursor-pointer whitespace-nowrap"
+                className={`px-3.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer whitespace-nowrap ${
+                  isLight
+                    ? 'border-red-300 bg-red-50 text-[#b91c1c] hover:bg-red-100'
+                    : 'border-red-500/30 bg-red-500/10 text-red-400 hover:bg-red-500/20'
+                }`}
               >
                 {lang === 'en' ? 'Remove' : 'Bỏ mã'}
               </button>
@@ -966,7 +959,13 @@ function OrderSummary() {
           {voucherMessage && (
             <p
               className={`mt-1.5 text-[11px] font-bold ${
-                voucherMessage.type === 'success' ? 'text-[#10b981]' : 'text-red-500'
+                voucherMessage.type === 'success'
+                  ? isLight
+                    ? 'text-[#047857]'
+                    : 'text-[#10b981]'
+                  : isLight
+                    ? 'text-[#b91c1c]'
+                    : 'text-red-400'
               }`}
             >
               {voucherMessage.text}
@@ -1006,46 +1005,6 @@ function OrderSummary() {
             </div>
           )}
         </div>
-
-        {/* Đổi điểm tích lũy thành viên */}
-        {user && loyaltyData && (
-          <div
-            className={`rounded-xl border p-3 text-xs flex items-center justify-between gap-2 ${
-              isLight
-                ? 'bg-amber-50/60 border-amber-200 text-[#1c1208]'
-                : 'bg-amber-500/[0.06] border-amber-500/20 text-white/90'
-            }`}
-          >
-            <div className="flex items-start gap-2">
-              <Award size={15} className="text-[#d4a017] mt-0.5 shrink-0" />
-              <div>
-                <div className="font-extrabold text-[11.5px] flex items-center gap-1.5 flex-wrap">
-                  <span>{loyaltyData.tier_name}</span>
-                  <span className="text-[#d4a017]">
-                    • {loyaltyData.available_points} {lang === 'en' ? 'available pts' : 'điểm khả dụng'}
-                  </span>
-                </div>
-                <p className={`text-[10.5px] mt-0.5 ${isLight ? 'text-[#5c4d3c]' : 'text-white/55'}`}>
-                  {loyaltyData.available_points > 0
-                    ? lang === 'en'
-                      ? `Redeem up to ${loyaltyData.available_points} pts (-${formatPrice(loyaltyData.available_points * 1000)})`
-                      : `Đổi tối đa ${loyaltyData.available_points} điểm (-${formatPrice(loyaltyData.available_points * 1000)})`
-                    : lang === 'en'
-                      ? 'Complete orders to earn 1 point per 10,000đ'
-                      : 'Hoàn thành đơn hàng để tích 1 điểm cho mỗi 10.000đ'}
-                </p>
-              </div>
-            </div>
-            {loyaltyData.available_points > 0 && (
-              <input
-                type="checkbox"
-                checked={(formData.redeem_points || 0) > 0}
-                onChange={(e) => handleToggleLoyaltyPoints(e.target.checked)}
-                className="w-4 h-4 accent-[#cd3645] cursor-pointer shrink-0"
-              />
-            )}
-          </div>
-        )}
       </div>
 
       <div className="checkout-summary-totals">
@@ -1055,7 +1014,7 @@ function OrderSummary() {
         </div>
         <div className="checkout-summary-row">
           <span>{lang === 'en' ? 'Delivery fee' : 'Phí giao hàng'}</span>
-          <span className={`font-semibold ${activeShippingFee > 0 ? 'checkout-text-primary' : 'text-[#10b981]'}`}>
+          <span className={`font-semibold ${activeShippingFee > 0 ? 'checkout-text-primary' : isLight ? 'text-[#047857]' : 'text-[#10b981]'}`}>
             {formData.order_type === 'pickup'
               ? lang === 'en' ? 'Free (Store pickup)' : 'Miễn phí (Nhận tại quán)'
               : !hasDeliveryAddress
@@ -1066,15 +1025,9 @@ function OrderSummary() {
           </span>
         </div>
         {(formData.voucher_discount || 0) > 0 && (
-          <div className="checkout-summary-row text-[#10b981]">
+          <div className={`checkout-summary-row ${isLight ? '!text-[#047857]' : '!text-[#10b981]'}`}>
             <span>Voucher ({formData.voucher_code})</span>
             <span className="font-bold">-{formatPrice(formData.voucher_discount || 0)}</span>
-          </div>
-        )}
-        {(formData.points_discount || 0) > 0 && (
-          <div className="checkout-summary-row text-[#10b981]">
-            <span>{lang === 'en' ? `Redeemed ${formData.redeem_points} member pts` : `Đổi ${formData.redeem_points} điểm thành viên`}</span>
-            <span className="font-bold">-{formatPrice(formData.points_discount || 0)}</span>
           </div>
         )}
         {formData.order_type === 'delivery' && (
@@ -1100,7 +1053,11 @@ function OrderSummary() {
 
       {/* Phương thức thanh toán */}
       <div className="checkout-divider-top mt-4 pt-4">
-        <h4 className="text-[12px] font-extrabold text-[#d4a017] uppercase tracking-wider mb-3">
+        <h4
+          className={`text-[12px] font-extrabold uppercase tracking-wider mb-3 ${
+            isLight ? 'text-[#854d0e]' : 'text-[#f5c043]'
+          }`}
+        >
           {lang === 'en' ? 'PAYMENT METHOD' : 'PHƯƠNG THỨC THANH TOÁN'}
         </h4>
         <div className="checkout-payment-options flex flex-col gap-2.5">
@@ -1133,7 +1090,12 @@ function OrderSummary() {
         </div>
       </div>
 
-      {error && <p className="checkout-error mt-3 mb-2">{error}</p>}
+      {error && (
+        <div className="checkout-error mt-3 mb-2 flex items-center gap-2" role="alert">
+          <AlertTriangle size={15} className="shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
 
       <button
         type="button"
@@ -1144,9 +1106,9 @@ function OrderSummary() {
         {isSubmitting ? (
           <span className="checkout-spinner" />
         ) : formData.payment_method === 'vietqr' ? (
-          `${lang === 'en' ? 'PAY VIA VIETQR' : 'THANH TOÁN VIETQR'} • ${formatPrice(finalTotal)}`
+          lang === 'en' ? 'PAY VIA VIETQR' : 'THANH TOÁN VIETQR'
         ) : (
-          `${lang === 'en' ? 'PLACE ORDER' : 'XÁC NHẬN ĐƠN HÀNG'} • ${formatPrice(finalTotal)}`
+          lang === 'en' ? 'PLACE ORDER' : 'XÁC NHẬN ĐƠN HÀNG'
         )}
       </button>
 
@@ -1271,7 +1233,11 @@ function OrderSuccess({ stores }: { stores: any[] }) {
     if (!orderResult?.order_id) return;
     setRefreshingOrder(true);
     try {
-      const res = await fetch(`${API_BASE}/orders/${orderResult.order_id}`);
+      const headers: Record<string, string> = {};
+      const token = useAuthStore.getState().token;
+      if (token) headers.Authorization = `Bearer ${token}`;
+      if (orderResult.order_access_token) headers['X-Order-Token'] = orderResult.order_access_token;
+      const res = await fetch(`${API_BASE}/orders/${orderResult.order_id}`, { headers });
       if (res.ok) {
         const json = await res.json();
         if (json.success && json.data) {
@@ -1283,7 +1249,7 @@ function OrderSuccess({ stores }: { stores: any[] }) {
     } finally {
       setRefreshingOrder(false);
     }
-  }, [orderResult?.order_id]);
+  }, [orderResult]);
 
   useEffect(() => {
     fetchLiveOrder();
@@ -1303,7 +1269,7 @@ function OrderSuccess({ stores }: { stores: any[] }) {
   const resolvedDiscountAmount =
     (liveOrder as any)?.discount_amount ??
     orderResult.discount_amount ??
-    ((formData.voucher_discount || 0) + (formData.points_discount || 0));
+    (formData.voucher_discount || 0);
   const resolvedTotalOrder = (liveOrder as any)?.total_order ?? orderResult.total_order;
 
   const handlePrintReceipt = () => {
@@ -1316,7 +1282,7 @@ function OrderSuccess({ stores }: { stores: any[] }) {
       customer_email: formData.customer_email,
       customer_address: formData.customer_address,
       order_type: formData.order_type,
-      store_name: formData.nearest_store_name || 'Pizza & Pasta Inn',
+      store_name: formData.nearest_store_name || 'Pizza Genie',
       payment_method: currentPaymentMethod,
       payment_status: currentPaymentStatus,
       order_status: (liveOrder as any)?.order_status || orderResult.order_status,
@@ -1346,7 +1312,7 @@ function OrderSuccess({ stores }: { stores: any[] }) {
   };
 
   return (
-    <div className="w-full max-w-4xl mx-auto px-4 py-8 select-none">
+    <div className="w-full max-w-4xl mx-auto px-4 py-8">
       {/* Icon checkmark xanh lá phát sáng */}
       <div className="flex justify-center mb-6">
         <div className={`w-20 h-20 rounded-full flex items-center justify-center border border-[#10b981]/20 shadow-[0_0_30px_rgba(16,185,129,0.15)] animate-fadeIn ${
@@ -1596,8 +1562,8 @@ function OrderSuccess({ stores }: { stores: any[] }) {
             )}
             <div className={`border-t pt-3 space-y-2 text-xs md:text-sm ${isLight ? 'border-black/8 text-[#1c1208]' : 'border-white/[0.04] text-white'}`}>
               <div className="flex justify-between items-center font-semibold">
-                <span className={`uppercase tracking-wider text-[10px] ${isLight ? 'text-[#8c7d6b]' : 'text-white/40'}`}>{lang === 'en' ? 'DELIVERY FEE' : 'PHÍ GIAO HÀNG'}</span>
-                <span className={resolvedShippingFee > 0 ? '' : 'text-[#10b981] font-bold'}>
+                <span className={`uppercase tracking-wider text-[10px] ${isLight ? 'text-[#6e6254]' : 'text-white/40'}`}>{lang === 'en' ? 'DELIVERY FEE' : 'PHÍ GIAO HÀNG'}</span>
+                <span className={resolvedShippingFee > 0 ? '' : isLight ? 'text-[#047857] font-bold' : 'text-[#10b981] font-bold'}>
                   {formData.order_type === 'pickup'
                     ? lang === 'en' ? 'Free (Store pickup)' : 'Miễn phí (Nhận tại quán)'
                     : resolvedShippingFee > 0
@@ -1606,8 +1572,8 @@ function OrderSuccess({ stores }: { stores: any[] }) {
                 </span>
               </div>
               {resolvedDiscountAmount > 0 && (
-                <div className="flex justify-between items-center font-semibold text-[#10b981]">
-                  <span className={`uppercase tracking-wider text-[10px] ${isLight ? 'text-[#8c7d6b]' : 'text-white/40'}`}>{lang === 'en' ? 'DISCOUNT (VOUCHER / POINTS)' : 'GIẢM GIÁ (VOUCHER / ĐIỂM)'}</span>
+                <div className={`flex justify-between items-center font-semibold ${isLight ? 'text-[#047857]' : 'text-[#10b981]'}`}>
+                  <span className={`uppercase tracking-wider text-[10px] ${isLight ? 'text-[#6e6254]' : 'text-white/40'}`}>{lang === 'en' ? 'DISCOUNT (VOUCHER / POINTS)' : 'GIẢM GIÁ (VOUCHER / ĐIỂM)'}</span>
                   <span className="font-bold">-{formatPrice(resolvedDiscountAmount)}</span>
                 </div>
               )}
@@ -1650,8 +1616,10 @@ function OrderSuccess({ stores }: { stores: any[] }) {
             resetForm();
             router.push('/');
           }}
-          className={`mt-8 inline-flex items-center gap-2 text-xs md:text-sm font-extrabold transition-all tracking-[0.2em] uppercase hover:gap-3 duration-300 ${
-            isLight ? 'text-[#6e6254] hover:text-[#1c1208]' : 'text-white/60 hover:text-white'
+          className={`mt-8 inline-flex items-center gap-2 px-5 py-2.5 rounded-full border text-xs md:text-sm font-extrabold transition-all tracking-[0.16em] uppercase hover:gap-3 duration-300 cursor-pointer ${
+            isLight
+              ? 'bg-white/95 border-black/10 text-[#1c1208] hover:bg-white shadow-sm'
+              : 'bg-[#161311]/90 border-white/15 text-white/80 hover:text-white'
           }`}
         >
           <ArrowLeft size={16} />
@@ -1669,7 +1637,7 @@ function OrderFailure() {
   const isLight = theme === 'light';
 
   return (
-    <div className="w-full max-w-2xl mx-auto px-4 py-8 select-none">
+    <div className="w-full max-w-2xl mx-auto px-4 py-8">
       {/* Icon tam giác cảnh báo đỏ phát sáng */}
       <div className="flex justify-center mb-6">
         <div className={`w-20 h-20 rounded-full flex items-center justify-center border border-red-500/20 shadow-[0_0_30px_rgba(239,68,68,0.15)] animate-pulse ${
@@ -1683,10 +1651,10 @@ function OrderFailure() {
 
       {/* Tiêu đề chính */}
       <h2 className={`text-2xl md:text-3xl font-black text-center tracking-wide uppercase leading-tight ${
-        isLight ? 'text-[#1c1208]' : 'text-white'
+        isLight ? 'text-[#1c1208] drop-shadow-[0_1px_0_rgba(255,255,255,0.85)]' : 'text-white'
       }`}>
         {lang === 'en' ? 'SORRY, YOUR PAYMENT' : 'RẤT TIẾC, ĐƠN HÀNG CỦA BẠN'} <br />
-        <span className="text-[#ef4444] block mt-1">{lang === 'en' ? 'COULD NOT BE COMPLETED!' : 'CHƯA THỂ HOÀN TẤT!'}</span>
+        <span className={`block mt-1 ${isLight ? 'text-[#b91c1c]' : 'text-[#ef4444]'}`}>{lang === 'en' ? 'COULD NOT BE COMPLETED!' : 'CHƯA THỂ HOÀN TẤT!'}</span>
       </h2>
 
       {/* Hộp nội dung chi tiết */}
@@ -1730,11 +1698,11 @@ function OrderFailure() {
             <p className={`text-xs md:text-sm leading-relaxed font-medium mt-1 ${isLight ? 'text-[#5c4d3c]' : 'text-white/60'}`}>
               {lang === 'en' ? (
                 <>
-                  You can reopen the VietQR code to scan again or switch your order to <strong className="font-extrabold text-[#d4a017]">Cash on Delivery (COD)</strong> immediately.
+                  You can reopen the VietQR code to scan again or switch your order to <strong className={`font-extrabold ${isLight ? 'text-[#92400e]' : 'text-[#f5c043]'}`}>Cash on Delivery (COD)</strong> immediately.
                 </>
               ) : (
                 <>
-                  Bạn có thể mở lại mã VietQR để quét tiếp hoặc chuyển đơn hàng sang <strong className="font-extrabold text-[#d4a017]">Thanh toán khi nhận hàng (COD)</strong> ngay lập tức.
+                  Bạn có thể mở lại mã VietQR để quét tiếp hoặc chuyển đơn hàng sang <strong className={`font-extrabold ${isLight ? 'text-[#92400e]' : 'text-[#f5c043]'}`}>Thanh toán khi nhận hàng (COD)</strong> ngay lập tức.
                 </>
               )}
             </p>
@@ -1765,15 +1733,15 @@ function OrderFailure() {
         </button>
 
         <a
-          href="tel:0287896770"
+          href="tel:02839240343"
           className={`w-full border rounded-2xl py-4 flex items-center justify-center gap-3 transition-all duration-300 font-extrabold tracking-wider text-xs md:text-sm active:scale-[0.99] ${
             isLight
               ? 'bg-white hover:bg-stone-50 border-black/12 text-[#1c1208] shadow-md'
               : 'bg-[#141414] hover:bg-[#1a1a1a] border-white/[0.05] hover:border-white/10 text-white shadow-xl hover:shadow-black/50'
           }`}
         >
-          <Phone size={16} className="text-[#d4a017]" />
-          <span>{lang === 'en' ? 'CALL SUPPORT HOTLINE: 028 7896770' : 'GỌI TỔNG ĐÀI HỖ TRỢ: 028 7896770'}</span>
+          <Phone size={16} className={isLight ? 'text-[#92400e]' : 'text-[#f5c043]'} />
+          <span>{lang === 'en' ? 'CALL SUPPORT HOTLINE: 028 3924 0343' : 'GỌI TỔNG ĐÀI HỖ TRỢ: 028 3924 0343'}</span>
         </a>
       </div>
     </div>
@@ -1813,7 +1781,11 @@ function OrderPaymentModal() {
     let isMounted = true;
     const checkPaymentStatus = async () => {
       try {
-        const res = await fetch(`${API_BASE}/orders/${orderResult.order_id}`);
+        const headers: Record<string, string> = {};
+        const token = useAuthStore.getState().token;
+        if (token) headers.Authorization = `Bearer ${token}`;
+        if (orderResult.order_access_token) headers['X-Order-Token'] = orderResult.order_access_token;
+        const res = await fetch(`${API_BASE}/orders/${orderResult.order_id}`, { headers });
         const json = await res.json();
 
         if (res.ok && json.success && json.data) {
@@ -1854,12 +1826,12 @@ function OrderPaymentModal() {
 
   return (
     <div
-      className="fixed inset-0 bg-black/70 backdrop-blur-md z-[9999] flex items-center justify-center p-4 md:p-8 overflow-y-auto animate-fadeIn"
+      className="fixed inset-0 bg-black/70 backdrop-blur-md z-[9999] flex items-center justify-center p-4 md:p-6 overflow-y-auto animate-fadeIn"
       onClick={(e) => e.stopPropagation()}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-5xl border rounded-[32px] p-6 md:p-10 shadow-2xl relative animate-scaleUp ${
+        className={`w-full max-w-[820px] border rounded-2xl sm:rounded-3xl p-5 md:p-7 shadow-2xl relative animate-scaleUp ${
           isLight
             ? 'bg-white border-black/10 text-[#1c1208]'
             : 'bg-[#0c0c0c] border-white/10 text-white'
@@ -1867,45 +1839,47 @@ function OrderPaymentModal() {
       >
 
         <button
+          type="button"
           onClick={() => setShowCancelConfirm(true)}
-          className={`absolute right-6 top-6 w-9 h-9 rounded-full flex items-center justify-center transition focus:outline-none ${
+          aria-label={lang === 'en' ? 'Close' : 'Đóng'}
+          className={`absolute right-4 top-4 w-8 h-8 rounded-full flex items-center justify-center transition focus:outline-none cursor-pointer ${
             isLight
               ? 'text-stone-400 hover:text-stone-800 hover:bg-stone-100'
               : 'text-white/50 hover:text-white hover:bg-white/10'
           }`}
         >
-          <span className="text-2xl font-light">&times;</span>
+          <span className="text-xl font-light leading-none">&times;</span>
         </button>
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center mt-4">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center mt-1">
 
           {/* Cột trái: Mã QR Code */}
           <div className="lg:col-span-5 flex flex-col items-center">
-            <div className="w-72 h-72 md:w-80 md:h-80 bg-white rounded-[32px] p-4 flex items-center justify-center shadow-[0_15px_40px_rgba(0,0,0,0.2)] border-4 border-stone-100 relative overflow-hidden">
+            <div className="w-56 h-56 sm:w-60 sm:h-60 bg-white rounded-2xl p-3 flex items-center justify-center shadow-[0_12px_32px_rgba(0,0,0,0.16)] border-4 border-stone-100 relative overflow-hidden">
               {orderResult?.order_id ? (
                 <img
-                  src={`https://qr.sepay.vn/img?acc=0944368230&bank=MB&amount=${totalOrder}&des=PIZZA_INN_${orderResult.order_id}`}
+                  src={`https://qr.sepay.vn/img?acc=0385180172&bank=MB&amount=${totalOrder}&des=PIZZA_GENIE_${orderResult.order_id}`}
                   alt="VietQR Payment QR Code"
                   className="w-full h-full object-contain"
                 />
               ) : (
-                <div className="flex flex-col items-center justify-center gap-3">
-                  <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[#eab308]"></div>
+                <div className="flex flex-col items-center justify-center gap-2.5">
+                  <div className="animate-spin rounded-full h-7 w-7 border-b-2 border-[#eab308]"></div>
                   <span className="text-[10px] md:text-xs text-black/40 font-bold uppercase tracking-wider">{lang === 'en' ? 'Loading QR code...' : 'Đang tải mã QR...'}</span>
                 </div>
               )}
             </div>
 
-            <div className={`mt-5 border px-5 py-2.5 rounded-full flex items-center gap-2 text-xs md:text-sm font-extrabold shadow-sm ${
+            <div className={`mt-4 border px-4 py-1.5 rounded-full flex items-center gap-2 text-xs font-extrabold shadow-xs ${
               isLight
                 ? 'bg-amber-50 border-amber-200 text-amber-800'
                 : 'bg-[#1a1408] border-[#eab308]/20 text-[#eab308]'
             }`}>
-              <Clock size={16} className="animate-spin text-[#d4a017]" style={{ animationDuration: '4s' }} />
-              <span>{lang === 'en' ? 'QR expires in: ' : 'Mã QR hết hạn sau: '}<span className="font-mono text-sm">{formatTime(timeLeft)}</span></span>
+              <Clock size={14} className="animate-spin text-[#b45309]" style={{ animationDuration: '4s' }} />
+              <span>{lang === 'en' ? 'QR expires in: ' : 'Mã QR hết hạn sau: '}<span className="font-mono text-xs">{formatTime(timeLeft)}</span></span>
             </div>
 
-            <p className={`mt-4 text-[10px] md:text-xs italic font-medium ${isLight ? 'text-[#8c7d6b]' : 'text-white/40'}`}>
+            <p className={`mt-2.5 text-[11px] italic font-medium text-center ${isLight ? 'text-[#6e6254]' : 'text-white/45'}`}>
               {lang === 'en' ? 'Use your banking or e-wallet app to scan the QR code' : 'Sử dụng ứng dụng ngân hàng hoặc ví điện tử để quét mã QR'}
             </p>
           </div>
@@ -1913,29 +1887,29 @@ function OrderPaymentModal() {
           {/* Cột phải: Thông tin & Trạng thái thanh toán */}
           <div className="lg:col-span-7 flex flex-col justify-center text-left">
 
-            <h2 className={`text-2xl md:text-3xl font-black uppercase tracking-wide leading-tight ${
+            <h2 className={`text-xl md:text-2xl font-black uppercase tracking-wide leading-tight pr-6 ${
               isLight ? 'text-[#1c1208]' : 'text-white'
             }`}>
               {lang === 'en' ? `PAY FOR ORDER #${orderResult?.order_id}` : `THANH TOÁN ĐƠN HÀNG #${orderResult?.order_id}`} <br />
               <span className={isLight ? 'text-[#cd3645]' : 'text-[#eab308]'}>{lang === 'en' ? 'VIA VIETQR' : 'QUA VIETQR'}</span>
             </h2>
 
-            <div className={`border rounded-[20px] p-5 mt-6 space-y-3.5 ${
+            <div className={`border rounded-2xl p-4 mt-4 space-y-2.5 ${
               isLight
                 ? 'bg-[#fcfaf6] border-black/10'
                 : 'bg-[#121212] border-white/[0.06] shadow-xl'
             }`}>
-              <div className="flex justify-between items-center text-xs md:text-sm">
+              <div className="flex justify-between items-center gap-2 text-xs md:text-[13px]">
                 <span className={`font-semibold ${isLight ? 'text-[#6e6254]' : 'text-white/50'}`}>{lang === 'en' ? 'Beneficiary Bank:' : 'Ngân hàng thụ hưởng:'}</span>
-                <span className={`font-extrabold ${isLight ? 'text-[#1c1208]' : 'text-white'}`}>MB Bank (Quân Đội)</span>
+                <span className={`font-extrabold text-right ${isLight ? 'text-[#1c1208]' : 'text-white'}`}>MB Bank (Quân Đội)</span>
               </div>
-              <div className={`border-t pt-3 flex justify-between items-center text-xs md:text-sm ${
+              <div className={`border-t pt-2.5 flex justify-between items-center gap-2 text-xs md:text-[13px] ${
                 isLight ? 'border-black/8' : 'border-white/[0.04]'
               }`}>
                 <span className={`font-semibold ${isLight ? 'text-[#6e6254]' : 'text-white/50'}`}>{lang === 'en' ? 'Account No. / Holder:' : 'Số tài khoản / Chủ TK:'}</span>
-                <span className={`font-mono font-extrabold ${isLight ? 'text-[#1c1208]' : 'text-white'}`}>0944368230 • PIZZA&amp;PASTA INN</span>
+                <span className={`font-mono font-extrabold text-right ${isLight ? 'text-[#1c1208]' : 'text-white'}`}>0385180172 • NGUYỄN DUY TRƯỜNG</span>
               </div>
-              <div className={`border-t pt-3 flex justify-between items-center text-xs md:text-sm ${
+              <div className={`border-t pt-2.5 flex justify-between items-center gap-2 text-xs md:text-[13px] ${
                 isLight ? 'border-black/8' : 'border-white/[0.04]'
               }`}>
                 <span className={`font-semibold ${isLight ? 'text-[#6e6254]' : 'text-white/50'}`}>
@@ -1943,34 +1917,34 @@ function OrderPaymentModal() {
                     ? `Total amount ${formData.order_type === 'delivery' ? `(incl. shipping ${shippingFee === 0 ? '0đ' : formatPrice(shippingFee)})` : ''}:`
                     : `Tổng thanh toán ${formData.order_type === 'delivery' ? `(đã gồm phí ship ${shippingFee === 0 ? '0đ' : formatPrice(shippingFee)})` : ''}:`}
                 </span>
-                <span className={`text-lg md:text-xl font-black tracking-wide ${isLight ? 'text-[#cd3645]' : 'text-[#eab308]'}`}>
+                <span className={`text-base md:text-lg font-black tracking-wide whitespace-nowrap ${isLight ? 'text-[#cd3645]' : 'text-[#eab308]'}`}>
                   {formatPrice(totalOrder)}
                 </span>
               </div>
-              <div className={`border-t pt-3 flex justify-between items-center text-xs md:text-sm ${
+              <div className={`border-t pt-2.5 flex justify-between items-center gap-2 text-xs md:text-[13px] ${
                 isLight ? 'border-black/8' : 'border-white/[0.04]'
               }`}>
                 <span className={`font-semibold ${isLight ? 'text-[#6e6254]' : 'text-white/50'}`}>{lang === 'en' ? 'Transfer Memo:' : 'Nội dung chuyển khoản:'}</span>
-                <span className={`font-mono text-sm md:text-base font-extrabold px-3 py-1 rounded-lg border uppercase tracking-wider ${
+                <span className={`font-mono text-xs md:text-sm font-extrabold px-2.5 py-1 rounded-lg border uppercase tracking-wider ${
                   isLight
                     ? 'bg-white border-black/12 text-[#1c1208]'
                     : 'bg-white/5 border-white/10 text-white'
                 }`}>
-                  PIZZA_INN_{orderResult?.order_id}
+                  PIZZA_GENIE_{orderResult?.order_id}
                 </span>
               </div>
             </div>
 
-            <div className={`border rounded-[20px] p-5 mt-4 space-y-3 ${
+            <div className={`border rounded-2xl p-4 mt-3 space-y-1.5 ${
               isLight
                 ? 'bg-[#fcfaf6] border-black/10'
                 : 'bg-[#121212] border-white/[0.06] shadow-xl'
             }`}>
-              <div className="flex items-center gap-2 text-[#d4a017] font-extrabold text-xs md:text-sm">
-                <Bell size={16} className="text-[#d4a017]" />
+              <div className={`flex items-center gap-2 font-extrabold text-xs md:text-[13px] ${isLight ? 'text-[#92400e]' : 'text-[#f5c043]'}`}>
+                <Bell size={15} className="shrink-0" />
                 <span>{lang === 'en' ? 'Instant Automatic Verification' : 'Xác nhận tự động tức thì'}</span>
               </div>
-              <div className={`space-y-2 text-xs md:text-sm leading-relaxed font-medium ${isLight ? 'text-[#5c4d3c]' : 'text-white/60'}`}>
+              <div className={`space-y-1.5 text-xs leading-relaxed font-medium ${isLight ? 'text-[#4a3e30]' : 'text-white/65'}`}>
                 <p>
                   {lang === 'en' ? (
                     <>
@@ -1982,7 +1956,7 @@ function OrderPaymentModal() {
                     </>
                   )}
                 </p>
-                <p className={isLight ? 'text-[#8c7d6b]' : 'text-white/40'}>
+                <p className={isLight ? 'text-[#6e6254]' : 'text-white/45'}>
                   {lang === 'en'
                     ? 'If you prefer to pay cash on delivery, you can switch to COD below.'
                     : 'Nếu muốn thanh toán tiền mặt khi nhận hàng, bạn có thể nhấn nút đổi sang COD bên dưới.'}
@@ -1990,23 +1964,29 @@ function OrderPaymentModal() {
               </div>
             </div>
 
-            <div className="mt-6 space-y-3">
+            <div className="mt-4 space-y-2.5">
               <button
+                type="button"
                 onClick={() => switchActiveOrderToCod()}
-                className={`w-full border rounded-xl py-3.5 flex items-center justify-center gap-2 font-extrabold tracking-wider text-xs md:text-sm shadow-sm transition-all active:scale-[0.99] ${
+                className={`w-full border rounded-xl py-2.5 px-4 flex items-center justify-center gap-2 font-extrabold tracking-wider text-xs shadow-xs transition-all active:scale-[0.99] cursor-pointer ${
                   isLight
                     ? 'bg-white hover:bg-stone-50 border-black/15 text-[#1c1208]'
                     : 'bg-[#141414] hover:bg-[#1a1a1a] border-[#eab308]/20 hover:border-[#eab308]/40 text-[#eab308]'
                 }`}
               >
-                <CreditCard size={16} />
+                <CreditCard size={15} />
                 <span>{lang === 'en' ? 'SWITCH TO CASH ON DELIVERY (COD)' : 'ĐỔI SANG THANH TOÁN KHI NHẬN HÀNG (COD)'}</span>
               </button>
 
               <div className="flex justify-center">
                 <button
+                  type="button"
                   onClick={() => setShowCancelConfirm(true)}
-                  className="text-xs font-extrabold text-red-500 hover:text-red-600 transition-all tracking-wider uppercase border border-red-500/20 bg-red-500/5 px-5 py-2.5 rounded-xl flex items-center gap-2 active:scale-[0.99]"
+                  className={`text-xs font-extrabold transition-all tracking-wider uppercase border px-4 py-2 rounded-xl flex items-center gap-2 active:scale-[0.99] cursor-pointer ${
+                    isLight
+                      ? 'text-[#b91c1c] hover:bg-red-100 border-red-200 bg-red-50'
+                      : 'text-red-400 hover:text-red-300 border-red-500/25 bg-red-500/10'
+                  }`}
                 >
                   <Trash2 size={14} />
                   <span>{lang === 'en' ? 'CANCEL THIS ORDER' : 'HỦY ĐƠN HÀNG NÀY'}</span>
@@ -2091,6 +2071,15 @@ function AddressSelectionModal({
 }: AddressSelectionModalProps) {
   const { theme, lang } = useUI();
   const isLight = theme === 'light';
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -2228,7 +2217,17 @@ function AddressFormModal({
 
   const { user } = useAuthStore();
   const { theme, lang } = useUI();
+  const { showAlert } = useDialog();
   const isLight = theme === 'light';
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
 
   useEffect(() => {
     if (isOpen) {
@@ -2259,9 +2258,18 @@ function AddressFormModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return alert(lang === 'en' ? 'Please enter recipient full name' : 'Vui lòng nhập họ tên người nhận');
-    if (!phone.trim()) return alert(lang === 'en' ? 'Please enter phone number' : 'Vui lòng nhập số điện thoại');
-    if (!addressDetail.trim()) return alert(lang === 'en' ? 'Please enter or select a delivery address' : 'Vui lòng nhập hoặc chọn địa chỉ giao hàng');
+    if (!name.trim()) {
+      await showAlert(lang === 'en' ? 'Please enter recipient full name' : 'Vui lòng nhập họ tên người nhận');
+      return;
+    }
+    if (!phone.trim()) {
+      await showAlert(lang === 'en' ? 'Please enter phone number' : 'Vui lòng nhập số điện thoại');
+      return;
+    }
+    if (!addressDetail.trim()) {
+      await showAlert(lang === 'en' ? 'Please enter or select a delivery address' : 'Vui lòng nhập hoặc chọn địa chỉ giao hàng');
+      return;
+    }
 
     let lat = coordLat;
     let lon = coordLon;
@@ -2461,6 +2469,7 @@ export default function CheckoutPage() {
   const { user, token } = useAuthStore();
   const { step, formData, updateFormData, error, setEmailVerified } = useOrderStore();
   const { lang } = useUI();
+  const { showAlert, showDanger } = useDialog();
   const [isMounted, setIsMounted] = useState(false);
 
   // States cho address management
@@ -2534,8 +2543,6 @@ export default function CheckoutPage() {
   // Đồng bộ thông tin user khi đăng nhập (name, phone, email)
   useEffect(() => {
     if (user) {
-      setEmailVerified(true);
-
       const updates: Record<string, any> = {};
       if (user.email && !formData.customer_email) {
         updates.customer_email = user.email;
@@ -2549,6 +2556,7 @@ export default function CheckoutPage() {
       if (Object.keys(updates).length > 0) {
         updateFormData(updates);
       }
+      setEmailVerified(true);
     }
   }, [user]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -2646,17 +2654,21 @@ export default function CheckoutPage() {
         setShowFormModal(false);
         setEditingAddress(null);
       } else {
-        alert(data.message || (lang === 'en' ? 'Could not save address' : 'Không thể lưu địa chỉ'));
+        await showAlert(data.message || (lang === 'en' ? 'Could not save address' : 'Không thể lưu địa chỉ'));
       }
     } catch (error) {
       console.error('Error saving address:', error);
-      alert(lang === 'en' ? 'Could not connect to server' : 'Không thể kết nối đến máy chủ');
+      await showAlert(lang === 'en' ? 'Could not connect to server' : 'Không thể kết nối đến máy chủ');
     }
   };
 
   const handleDeleteAddress = async (id: number) => {
     if (!token) return;
-    if (!confirm(lang === 'en' ? 'Are you sure you want to delete this address?' : 'Bạn có chắc chắn muốn xóa địa chỉ này?')) return;
+    const confirmed = await showDanger(
+      lang === 'en' ? 'Are you sure you want to delete this address?' : 'Bạn có chắc chắn muốn xóa địa chỉ này?',
+      lang === 'en' ? 'Delete Address' : 'Xóa địa chỉ'
+    );
+    if (!confirmed) return;
     try {
       const res = await fetch(`${API_BASE}/addresses/${id}`, {
         method: 'DELETE',
@@ -2670,11 +2682,11 @@ export default function CheckoutPage() {
         setShowFormModal(false);
         setEditingAddress(null);
       } else {
-        alert(data.message || (lang === 'en' ? 'Could not delete address' : 'Không thể xóa địa chỉ'));
+        await showAlert(data.message || (lang === 'en' ? 'Could not delete address' : 'Không thể xóa địa chỉ'));
       }
     } catch (error) {
       console.error('Error deleting address:', error);
-      alert(lang === 'en' ? 'Could not connect to server' : 'Không thể kết nối đến máy chủ');
+      await showAlert(lang === 'en' ? 'Could not connect to server' : 'Không thể kết nối đến máy chủ');
     }
   };
 
@@ -2711,7 +2723,17 @@ export default function CheckoutPage() {
     <div className="checkout-page">
       {/* Header aligned with content container */}
       <div className="checkout-header">
-        <button type="button" className="checkout-back-btn" onClick={() => router.back()}>
+        <button
+          type="button"
+          className="checkout-back-btn"
+          onClick={() => {
+            if (typeof window !== 'undefined' && window.history.length > 1) {
+              router.back();
+            } else {
+              router.push('/');
+            }
+          }}
+        >
           <span className="checkout-back-icon">
             <ArrowLeft size={18} />
           </span>
@@ -2721,8 +2743,9 @@ export default function CheckoutPage() {
 
       {/* Error global */}
       {error && (
-        <div className="checkout-global-error">
-          {error}
+        <div className="checkout-global-error" role="alert">
+          <AlertTriangle size={18} className="shrink-0" />
+          <span>{error}</span>
         </div>
       )}
 

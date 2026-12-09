@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import Script from 'next/script';
@@ -32,6 +32,15 @@ export default function LoginPage() {
   const [forgotConfirmPassword, setForgotConfirmPassword] = useState('');
   const [forgotLoading, setForgotLoading] = useState(false);
   const [forgotError, setForgotError] = useState('');
+
+  useEffect(() => {
+    if (!forgotOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setForgotOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [forgotOpen]);
 
   const openForgotModal = () => {
     setForgotEmail(email || '');
@@ -160,7 +169,7 @@ export default function LoginPage() {
       <div className="absolute inset-0 z-0 pointer-events-none">
         <img
           src="https://images.unsplash.com/photo-1590947132387-155cc02f3212?q=80&w=1920&auto=format&fit=crop"
-          alt="Pizza & Pasta Inn Background"
+          alt="Pizza Genie Background"
           className="w-full h-full object-cover scale-105"
         />
         <div
@@ -380,7 +389,7 @@ export default function LoginPage() {
       {/* Modal Quên mật khẩu qua OTP Email */}
       {forgotOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+          className="fixed inset-0 z-[1200] flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
           onClick={(e) => {
             if (e.target === e.currentTarget) setForgotOpen(false);
           }}

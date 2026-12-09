@@ -81,7 +81,7 @@ export default function CombosPage() {
     api.get("/api/admin/dishes").then(r => setDishes(r.data.data)).catch(() => { });
     api.get("/api/admin/sizes").then(r => setAllSizes((r.data.data || []).map((s: any) => s.size_name))).catch(() => { });
     api.get("/api/admin/crusts").then(r => setAllCrusts((r.data.data || []).map((c: any) => c.crust_name))).catch(() => { });
-    // Nhận combo nháp được tạo từ trang "Phân tích mua cùng"
+    // Nhận combo nháp được tạo từ trang "Phân tích và gợi ý món kết hợp"
     try {
       const raw = sessionStorage.getItem("comboDraft");
       if (raw) {
@@ -93,18 +93,28 @@ export default function CombosPage() {
           combo_name: draft.combo_name || "",
           combo_price: Number(draft.combo_price) || 0,
           description: draft.description || "",
-          is_active: false,
-          category_id: null,
-          image_combo: null,
+          is_active: draft.is_active !== undefined ? Boolean(draft.is_active) : true,
+          category_id: draft.category_id ? Number(draft.category_id) : null,
+          image_combo: draft.image_combo || null,
           groups: Array.isArray(draft.groups) ? draft.groups : [],
         });
         setShowAddModal(true);
-        toast.info("Đã điền sẵn combo nháp từ Phân tích mua cùng. Chọn danh mục, ảnh rồi lưu.");
+        toast.info("Đã điền sẵn cấu hình Combo từ Phân tích & Gợi ý. Kiểm tra lại rồi nhấn Lưu Combo.");
       }
     } catch {
       sessionStorage.removeItem("comboDraft");
     }
   }, []);
+
+  useEffect(() => {
+    if (!showAddModal || editId !== null || addForm.category_id || categories.length === 0) return;
+    const comboCat = categories.find((c) =>
+      String(c.category_name || "").toLowerCase().includes("combo")
+    );
+    if (comboCat) {
+      setAddForm((prev) => ({ ...prev, category_id: prev.category_id ?? comboCat.category_id }));
+    }
+  }, [categories, showAddModal, editId, addForm.category_id]);
 
   const dishOptions = useMemo(() => {
     const options: { value: string; label: string; data: any }[] = [];

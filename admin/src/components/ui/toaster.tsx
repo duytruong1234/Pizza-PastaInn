@@ -45,7 +45,7 @@ export function Toaster() {
       toastOptions={{
         classNames: {
           toast:
-            "group relative flex w-[400px] items-center gap-4 rounded-xl border p-4 shadow-lg !min-h-[80px]",
+            "group relative flex w-[min(400px,calc(100vw-2rem))] items-center gap-4 rounded-xl border p-4 shadow-lg !min-h-[80px]",
           title: "text-[16px] font-semibold text-[#1F2937] dark:text-white",
           description: "text-[14px] text-[#6B7280] dark:text-gray-400 mt-1",
           success:

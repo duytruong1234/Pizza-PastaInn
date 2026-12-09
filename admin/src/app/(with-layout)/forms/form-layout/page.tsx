@@ -6,7 +6,7 @@ import { SignInForm } from "./_components/sign-in-form";
 import { SignUpForm } from "./_components/sign-up-form";
 
 export const metadata: Metadata = {
-  title: "Bố cục biểu mẫu - Pizza & Pasta Inn Admin",
+  title: "Bố cục biểu mẫu - Pizza Genie Admin",
 };
 
 export default function Page() {

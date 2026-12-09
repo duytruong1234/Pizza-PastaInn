@@ -1,63 +1,59 @@
-/**
- * OTP Service — Tao, luu, xac thuc OTP qua email
- * Luu OTP trong memory (Map) voi TTL 5 phut
- * Rate limit: max 5 lan gui / email / 10 phut
- */
+import crypto from 'crypto';
 
-// ────────────────────────────────────────────────────────────────────────────
-// In-memory OTP store (fallback khi khong co Redis)
-// ────────────────────────────────────────────────────────────────────────────
+/**
+ * OTP Service — Tạo, lưu, xác thực OTP qua email an toàn.
+ * - Dùng crypto.randomInt() thay vì Math.random()
+ * - Giới hạn tối đa 5 lần nhập sai / mã OTP (chống brute-force)
+ * - Rate limit gửi OTP: tối đa 5 lần / email / 10 phút
+ * - Ghi nhận trạng thái email đã xác thực OTP trong 15 phút để backend kiểm tra khi đăng ký
+ * - Không ghi mã OTP plaintext ra console log
+ */
 
 interface OtpEntry {
   otp: string;
-  expiresAt: number; // timestamp ms
+  expiresAt: number;
+  failedAttempts: number;
 }
 
 interface RateLimitEntry {
   count: number;
-  windowStart: number; // timestamp ms
+  windowStart: number;
 }
 
 const otpStore = new Map<string, OtpEntry>();
 const rateLimitStore = new Map<string, RateLimitEntry>();
+const verifiedEmailStore = new Map<string, number>();
 
-// Cleanup expired entries moi 5 phut
+const OTP_TTL = 5 * 60 * 1000; // 5 phút
+const VERIFIED_EMAIL_TTL = 15 * 60 * 1000; // 15 phút
+const MAX_VERIFY_ATTEMPTS = 5;
+const RATE_LIMIT_MAX = 5;
+const RATE_LIMIT_WINDOW = 10 * 60 * 1000; // 10 phút
+
+// Cleanup expired entries mỗi 5 phút
 setInterval(() => {
   const now = Date.now();
   for (const [key, entry] of otpStore.entries()) {
-    if (now > entry.expiresAt) {
-      otpStore.delete(key);
-    }
+    if (now > entry.expiresAt) otpStore.delete(key);
   }
   for (const [key, entry] of rateLimitStore.entries()) {
-    if (now - entry.windowStart > 10 * 60 * 1000) {
-      rateLimitStore.delete(key);
-    }
+    if (now - entry.windowStart > RATE_LIMIT_WINDOW) rateLimitStore.delete(key);
   }
-}, 5 * 60 * 1000);
-
-// ────────────────────────────────────────────────────────────────────────────
-// Generate OTP 6 so
-// ────────────────────────────────────────────────────────────────────────────
+  for (const [key, expiresAt] of verifiedEmailStore.entries()) {
+    if (now > expiresAt) verifiedEmailStore.delete(key);
+  }
+}, 5 * 60 * 1000).unref();
 
 function generateOtp(): string {
-  return Math.floor(100000 + Math.random() * 900000).toString();
+  return crypto.randomInt(100000, 1000000).toString();
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-// Rate limit check
-// ────────────────────────────────────────────────────────────────────────────
-
-const RATE_LIMIT_MAX = 5;
-const RATE_LIMIT_WINDOW = 10 * 60 * 1000; // 10 phut
-
-function checkRateLimit(email: string): boolean {
+function checkRateLimit(emailKey: string): boolean {
   const now = Date.now();
-  const key = email.toLowerCase();
-  const entry = rateLimitStore.get(key);
+  const entry = rateLimitStore.get(emailKey);
 
   if (!entry || now - entry.windowStart > RATE_LIMIT_WINDOW) {
-    rateLimitStore.set(key, { count: 1, windowStart: now });
+    rateLimitStore.set(emailKey, { count: 1, windowStart: now });
     return true;
   }
 
@@ -65,43 +61,44 @@ function checkRateLimit(email: string): boolean {
     return false;
   }
 
-  entry.count++;
+  entry.count += 1;
   return true;
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-// Public API
-// ────────────────────────────────────────────────────────────────────────────
-
-const OTP_TTL = 5 * 60 * 1000; // 5 phut
+function maskEmailForLog(email: string): string {
+  const [name, domain] = email.split('@');
+  if (!domain) return '***';
+  const head = name.length <= 2 ? name[0] || '*' : name.slice(0, 2);
+  return `${head}***@${domain}`;
+}
 
 /**
- * Tao va luu OTP cho email
- * @returns OTP string hoac null neu bi rate limit
+ * Tạo và lưu OTP 6 chữ số an toàn cho email.
+ * @returns Mã OTP hoặc null nếu vượt quá giới hạn gửi.
  */
 export function createOtp(email: string): string | null {
-  const key = email.toLowerCase();
+  const key = email.trim().toLowerCase();
 
   if (!checkRateLimit(key)) {
-    return null; // rate limited
+    return null;
   }
 
   const otp = generateOtp();
   otpStore.set(key, {
     otp,
     expiresAt: Date.now() + OTP_TTL,
+    failedAttempts: 0,
   });
 
-  console.log(`[OTP] Da tao OTP cho ${key}: ${otp} (het han sau 5 phut)`);
+  console.info(`[OTP] Đã khởi tạo mã xác thực cho ${maskEmailForLog(key)} (hết hạn sau 5 phút)`);
   return otp;
 }
 
 /**
- * Xac thuc OTP
- * @returns true neu OTP dung va chua het han
+ * Xác thực OTP (chống brute-force tối đa 5 lần thử sai) và đánh dấu email đã xác thực.
  */
 export function verifyOtp(email: string, otp: string): boolean {
-  const key = email.toLowerCase();
+  const key = email.trim().toLowerCase();
   const entry = otpStore.get(key);
 
   if (!entry) {
@@ -113,21 +110,43 @@ export function verifyOtp(email: string, otp: string): boolean {
     return false;
   }
 
-  if (entry.otp !== otp) {
+  const provided = String(otp).trim();
+  const expectedBuf = Buffer.from(entry.otp, 'utf8');
+  const providedBuf = Buffer.from(provided, 'utf8');
+  const isMatch =
+    expectedBuf.length === providedBuf.length &&
+    crypto.timingSafeEqual(expectedBuf, providedBuf);
+
+  if (!isMatch) {
+    entry.failedAttempts += 1;
+    if (entry.failedAttempts >= MAX_VERIFY_ATTEMPTS) {
+      otpStore.delete(key);
+    }
     return false;
   }
 
-  // OTP dung — xoa di de khong tai su dung
+  // OTP đúng — xóa mã OTP để chống tái sử dụng và ghi nhận email đã xác thực trong 15 phút
   otpStore.delete(key);
+  verifiedEmailStore.set(key, Date.now() + VERIFIED_EMAIL_TTL);
   return true;
 }
 
 /**
- * Kiem tra OTP co ton tai (chua het han) hay khong
- * Dung de check trang thai "da verify" ma khong xoa OTP
+ * Kiểm tra và tiêu thụ trạng thái xác thực OTP email trước khi đăng ký tài khoản.
  */
-export function hasActiveOtp(email: string): boolean {
-  const key = email.toLowerCase();
+export function consumeVerifiedEmail(email: string): boolean {
+  const key = email.trim().toLowerCase();
+  const expiresAt = verifiedEmailStore.get(key);
+  if (!expiresAt) return false;
+  verifiedEmailStore.delete(key);
+  return Date.now() <= expiresAt;
+}
+
+/**
+ * Kiểm tra email còn mã OTP đang chờ hay không.
+ */
+export function hasPendingOtp(email: string): boolean {
+  const key = email.trim().toLowerCase();
   const entry = otpStore.get(key);
   if (!entry) return false;
   if (Date.now() > entry.expiresAt) {
@@ -135,4 +154,13 @@ export function hasActiveOtp(email: string): boolean {
     return false;
   }
   return true;
+}
+
+/**
+ * Helper reset bộ nhớ phục vụ unit test.
+ */
+export function __resetOtpStoresForTests(): void {
+  otpStore.clear();
+  rateLimitStore.clear();
+  verifiedEmailStore.clear();
 }

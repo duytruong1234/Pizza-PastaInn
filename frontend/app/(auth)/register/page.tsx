@@ -46,6 +46,15 @@ export default function RegisterPage() {
     return () => clearInterval(timer);
   }, [countdown]);
 
+  useEffect(() => {
+    if (!showOtpModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowOtpModal(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showOtpModal]);
+
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setFormData({ ...formData, [e.target.name]: e.target.value });
   };
@@ -181,7 +190,7 @@ export default function RegisterPage() {
       <div className="absolute inset-0 z-0 pointer-events-none">
         <img
           src="https://images.unsplash.com/photo-1590947132387-155cc02f3212?q=80&w=1920&auto=format&fit=crop"
-          alt="Pizza & Pasta Inn Background"
+          alt="Pizza Genie Background"
           className="w-full h-full object-cover scale-105"
         />
         <div
@@ -370,7 +379,7 @@ export default function RegisterPage() {
       {/* OTP Modal */}
       {showOtpModal && (
         <div
-          className="fixed inset-0 bg-black/65 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fadeIn"
+          className="fixed inset-0 bg-black/65 backdrop-blur-sm z-[1200] flex items-center justify-center p-4 animate-fadeIn"
           onClick={(e) => e.stopPropagation()}
         >
           <div

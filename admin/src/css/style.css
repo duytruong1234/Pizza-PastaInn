@@ -863,3 +863,11 @@ input[type="search"]::-webkit-search-cancel-button {
 .custom-gradient-1 {
   background-image: linear-gradient(145deg, #eef 0%, #fff8fc 100%);
 }
+
+/* Khóa cuộn nền toàn cục khi có bất kỳ modal/popup overlay nào đang mở */
+html.modal-scroll-locked,
+html.modal-scroll-locked body,
+html.modal-scroll-locked #admin-main-scroll {
+  overflow: hidden !important;
+  overscroll-behavior: none !important;
+}

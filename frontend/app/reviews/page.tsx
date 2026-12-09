@@ -4,18 +4,29 @@ import React, { useState, useEffect, useCallback } from 'react';
 import HeaderClient from '@/components/HeaderClient';
 import Footer from '@/components/Footer';
 import { useUI } from '@/components/UIProvider';
+import { useDialog } from '@/components/ui/dialog-provider';
 import { useAuthStore } from '@/store/authStore';
 import { API_BASE, BACKEND_URL } from '@/lib/config';
 
 // Helper Icon Components for Review Section
-const StarIcon = ({ filled, size = 18, onClick }: { filled: boolean; size?: number; onClick?: () => void }) => (
+const StarIcon = ({
+  filled,
+  size = 18,
+  onClick,
+  emptyColor = '#c5b7a3',
+}: {
+  filled: boolean;
+  size?: number;
+  onClick?: () => void;
+  emptyColor?: string;
+}) => (
   <svg
     width={size}
     height={size}
     viewBox="0 0 24 24"
-    fill={filled ? '#f5c043' : 'none'}
-    stroke={filled ? '#f5c043' : '#71717a'}
-    strokeWidth="2"
+    fill={filled ? '#d99b1e' : 'none'}
+    stroke={filled ? '#d99b1e' : emptyColor}
+    strokeWidth="1.9"
     strokeLinecap="round"
     strokeLinejoin="round"
     className={`transition-all duration-150 ${onClick ? 'cursor-pointer hover:scale-110 active:scale-95' : ''}`}
@@ -60,6 +71,7 @@ interface OrderCheckItem {
 
 export default function ReviewsPage() {
   const { theme, lang, td } = useUI();
+  const { showAlert, showDanger } = useDialog();
   const isDark = theme === 'dark';
   const isEn = lang === 'en';
   const { user } = useAuthStore();
@@ -83,7 +95,17 @@ export default function ReviewsPage() {
   // Reviews list & filter
   const [reviewsList, setReviewsList] = useState<ReviewItem[]>([]);
   const [reviewsLoading, setReviewsLoading] = useState(true);
-  const [activeFilter, setActiveFilter] = useState<'all' | '5' | '4' | '3' | 'photos'>('all');
+  const [activeFilter, setActiveFilter] = useState<'all' | '5' | '4' | '3' | '2' | '1' | 'photos'>('all');
+  const [lightboxImage, setLightboxImage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!lightboxImage) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightboxImage(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lightboxImage]);
 
   // Show form only when we have a valid order to review OR editing
   const showForm = Boolean((canReview && orderId && user) || editingReviewId);
@@ -110,7 +132,9 @@ export default function ReviewsPage() {
     const checkOrder = async () => {
       setOrderCheckLoading(true);
       try {
-        const res = await fetch(`${API_BASE}/reviews/order-check/${orderId}?user_id=${user.user_id}`);
+        const token = useAuthStore.getState().token;
+        const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+        const res = await fetch(`${API_BASE}/reviews/order-check/${orderId}`, { headers });
         if (res.ok) {
           const json = await res.json();
           if (json.success && json.data) {
@@ -210,7 +234,9 @@ export default function ReviewsPage() {
 
     const allowedTypes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
     if (!allowedTypes.includes(file.type)) {
-      alert('Chỉ chấp nhận định dạng ảnh (jpg, png, gif, webp)');
+      await showAlert(
+        isEn ? 'Only image formats (jpg, png, gif, webp) are accepted.' : 'Chỉ chấp nhận định dạng ảnh (jpg, png, gif, webp).'
+      );
       return;
     }
 
@@ -219,8 +245,11 @@ export default function ReviewsPage() {
     formData.append('image', file);
 
     try {
+      const token = useAuthStore.getState().token;
+      const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
       const res = await fetch(`${API_BASE}/upload`, {
         method: 'POST',
+        headers,
         body: formData,
       });
 
@@ -233,11 +262,11 @@ export default function ReviewsPage() {
           setReviewImages((prev) => [...prev, fullUrl]);
         }
       } else {
-        alert('Tải ảnh lên thất bại, vui lòng thử lại.');
+        await showAlert(isEn ? 'Image upload failed, please try again.' : 'Tải ảnh lên thất bại, vui lòng thử lại.');
       }
     } catch (err) {
       console.error('Image upload error:', err);
-      alert('Lỗi kết nối máy chủ khi tải ảnh lên.');
+      await showAlert(isEn ? 'Server connection error while uploading image.' : 'Lỗi kết nối máy chủ khi tải ảnh lên.');
     } finally {
       setIsUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -276,11 +305,18 @@ export default function ReviewsPage() {
   };
 
   const handleDeleteReview = async (reviewId: number | string) => {
-    if (!window.confirm('Bạn có chắc chắn muốn xóa đánh giá này?')) return;
+    const confirmed = await showDanger(
+      isEn ? 'Are you sure you want to delete this review?' : 'Bạn có chắc chắn muốn xóa đánh giá này?',
+      isEn ? 'Delete Review' : 'Xóa đánh giá'
+    );
+    if (!confirmed) return;
 
     try {
-      const response = await fetch(`${API_BASE}/reviews/${reviewId}?user_id=${user ? user.user_id : ''}`, {
+      const token = useAuthStore.getState().token;
+      const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+      const response = await fetch(`${API_BASE}/reviews/${reviewId}`, {
         method: 'DELETE',
+        headers,
       });
 
       if (response.ok) {
@@ -289,30 +325,34 @@ export default function ReviewsPage() {
         }
         fetchReviews();
       } else {
-        alert('Không thể xóa đánh giá, vui lòng thử lại.');
+        await showAlert(isEn ? 'Could not delete review, please try again.' : 'Không thể xóa đánh giá, vui lòng thử lại.');
       }
     } catch (err) {
       console.error('Error deleting review:', err);
-      alert('Không thể kết nối đến máy chủ.');
+      await showAlert(isEn ? 'Could not connect to server.' : 'Không thể kết nối đến máy chủ.');
     }
   };
 
   const handleSubmitReview = async () => {
     if (!user) {
-      alert('Vui lòng đăng nhập để gửi đánh giá!');
+      await showAlert(isEn ? 'Please sign in to submit a review.' : 'Vui lòng đăng nhập để gửi đánh giá!');
       window.location.href = '/login?redirect=/reviews';
       return;
     }
 
     const ratedItems = Object.entries(itemRatings).filter(([, rating]) => rating > 0);
     if (ratedItems.length === 0) {
-      alert('Vui lòng chấm sao cho ít nhất một món ăn!');
+      await showAlert(isEn ? 'Please rate at least one dish.' : 'Vui lòng chấm sao cho ít nhất một món ăn!');
       return;
     }
 
     const unratedItems = Object.entries(itemRatings).filter(([, rating]) => rating === 0);
     if (unratedItems.length > 0) {
-      alert(`Vui lòng chấm sao đầy đủ các món ăn! Còn thiếu: ${unratedItems.map(([name]) => name).join(', ')}`);
+      await showAlert(
+        isEn
+          ? `Please rate all dishes! Missing: ${unratedItems.map(([name]) => name).join(', ')}`
+          : `Vui lòng chấm sao đầy đủ các món ăn! Còn thiếu: ${unratedItems.map(([name]) => name).join(', ')}`
+      );
       return;
     }
 
@@ -325,31 +365,30 @@ export default function ReviewsPage() {
     }));
 
     try {
+      const token = useAuthStore.getState().token;
+      const authHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      };
       let response;
       if (editingReviewId) {
         response = await fetch(`${API_BASE}/reviews/${editingReviewId}`, {
           method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-          },
+          headers: authHeaders,
           body: JSON.stringify({
             comment: commentText,
             image_url: reviewImages,
-            user_id: user.user_id,
             item_ratings: itemRatingsPayload,
           }),
         });
       } else {
         response = await fetch(`${API_BASE}/reviews`, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
+          headers: authHeaders,
           body: JSON.stringify({
             comment: commentText,
             image_url: reviewImages,
             order_id: orderId ? parseInt(orderId) : undefined,
-            user_id: user.user_id,
             item_ratings: itemRatingsPayload,
           }),
         });
@@ -371,18 +410,27 @@ export default function ReviewsPage() {
         }, 1200);
       } else {
         const errorJson = await response.json().catch(() => null);
-        alert(errorJson?.message || 'Đã xảy ra lỗi khi gửi đánh giá, vui lòng thử lại.');
+        await showAlert(
+          errorJson?.message || (isEn ? 'An error occurred while submitting your review, please try again.' : 'Đã xảy ra lỗi khi gửi đánh giá, vui lòng thử lại.')
+        );
       }
     } catch (err) {
       console.error('Error submitting review:', err);
-      alert('Không thể kết nối đến máy chủ. Vui lòng thử lại sau.');
+      await showAlert(isEn ? 'Could not connect to server. Please try again later.' : 'Không thể kết nối đến máy chủ. Vui lòng thử lại sau.');
     }
   };
 
-  // Calculate average rating from reviews
+  // Calculate average rating & star distribution
   const avgRating = reviewsList.length > 0
     ? (reviewsList.reduce((sum, r) => sum + r.rating, 0) / reviewsList.length).toFixed(1)
     : '5.0';
+
+  const starCounts: Record<number, number> = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+  reviewsList.forEach((r) => {
+    const rounded = Math.min(5, Math.max(1, Math.round(r.rating)));
+    starCounts[rounded] = (starCounts[rounded] || 0) + 1;
+  });
+  const photoCount = reviewsList.filter((r) => r.images && r.images.length > 0).length;
 
   const filteredReviews = reviewsList.filter((r) => {
     if (activeFilter === 'all') return true;
@@ -390,116 +438,195 @@ export default function ReviewsPage() {
     return Math.round(r.rating) === Number(activeFilter);
   });
 
-  return (
-    <div className={`min-h-screen font-sans flex flex-col transition-colors duration-300 ${isDark ? 'bg-[#0e0c0a] text-white' : 'bg-[#f6f6f7] text-zinc-900'}`}>
-      <HeaderClient storeName="Pizza&PastaInn" />
+  const emptyStarColor = isDark ? '#52525b' : '#cbbca6';
 
-      <main className="flex-1 max-w-5xl mx-auto px-4 md:px-6 py-10 md:py-14 w-full select-none">
+  return (
+    <div className={`min-h-screen font-sans flex flex-col transition-colors duration-300 bg-transparent ${isDark ? 'text-white' : 'text-[#1c1208]'}`}>
+      <HeaderClient storeName="Pizza Genie" />
+
+      <main className="flex-1 max-w-5xl mx-auto px-4 sm:px-6 py-10 md:py-14 w-full">
 
         {/* Page Header */}
-        <div className="text-center space-y-2 mb-8">
-          <h1 className={`text-3xl md:text-4xl font-black tracking-tight uppercase leading-tight ${isDark ? 'text-white' : 'text-zinc-900'}`}>
-            {isEn ? 'CUSTOMER REVIEWS & FEEDBACK' : 'ĐÁNH GIÁ & PHẢN HỒI KHÁCH HÀNG'}
+        <div className="text-center mb-8">
+          <h1 className={`text-3xl sm:text-4xl md:text-[40px] font-black tracking-tight uppercase leading-tight ${isDark ? 'text-white' : 'text-[#1c1208] drop-shadow-[0_1px_0_rgba(255,255,255,0.85)]'}`}>
+            {isEn ? 'Customer Reviews' : 'Đánh giá & Phản hồi'}
           </h1>
-          <p className={`text-xs md:text-sm max-w-xl mx-auto font-medium ${isDark ? 'text-zinc-400' : 'text-zinc-600'}`}>
-            {isEn
-              ? 'Authentic feedback from customers who have dined at Pizza & Pasta Inn.'
-              : 'Cảm nhận chân thực từ những khách hàng đã thưởng thức món ăn tại Pizza & Pasta Inn.'}
-          </p>
         </div>
 
-        {/* Rating Overview & Filter Bar */}
+        {/* Rating Overview + Distribution + Filter Strip */}
         {!reviewsLoading && reviewsList.length > 0 && (
-          <div className={`border rounded-3xl p-5 md:p-6 mb-8 flex flex-col md:flex-row items-center justify-between gap-5 ${
-            isDark
-              ? 'bg-[#161311] border-white/[0.08] shadow-xl'
-              : 'bg-white border-zinc-200 shadow-sm'
-          }`}>
-            {/* Left: Average Score */}
-            <div className="flex items-center gap-4">
-              <div className={`w-16 h-16 rounded-2xl flex flex-col items-center justify-center border shrink-0 ${
-                isDark ? 'bg-[#f5c043]/10 border-[#f5c043]/30 text-[#f5c043]' : 'bg-[#f5c043]/15 border-[#f5c043]/40 text-zinc-900'
-              }`}>
-                <span className="text-2xl font-black leading-none">{avgRating}</span>
-                <span className="text-[10px] font-bold opacity-75 mt-0.5">/ 5.0</span>
-              </div>
-              <div className="text-left">
-                <div className="flex items-center gap-1 mb-1">
-                  {[1, 2, 3, 4, 5].map((star) => (
-                    <StarIcon key={star} filled={star <= Math.round(Number(avgRating))} size={16} />
-                  ))}
+          <section
+            className={`border rounded-2xl mb-8 overflow-hidden backdrop-blur-md transition-colors ${
+              isDark
+                ? 'bg-[#171310]/92 border-white/[0.1] shadow-[0_18px_45px_rgba(0,0,0,0.45)]'
+                : 'bg-[#fffdf9]/94 border-[#e2d6c3] shadow-[0_12px_34px_rgba(28,18,8,0.08)]'
+            }`}
+          >
+            <div className="p-6 md:p-7 grid grid-cols-1 md:grid-cols-12 gap-6 md:gap-8 items-center">
+              {/* Left: Editorial Average Score */}
+              <div className={`md:col-span-5 flex items-center gap-5 md:pr-6 md:border-r ${isDark ? 'md:border-white/10' : 'md:border-[#ebe1d2]'}`}>
+                <div className="text-center shrink-0">
+                  <div className="flex items-baseline justify-center gap-1">
+                    <span className={`text-5xl font-black leading-none tracking-tight ${isDark ? 'text-[#f5c043]' : 'text-[#9f280a]'}`}>
+                      {avgRating}
+                    </span>
+                    <span className={`text-sm font-bold ${isDark ? 'text-zinc-400' : 'text-[#847563]'}`}>
+                      / 5
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-center gap-1 mt-2">
+                    {[1, 2, 3, 4, 5].map((star) => (
+                      <StarIcon
+                        key={star}
+                        filled={star <= Math.round(Number(avgRating))}
+                        size={15}
+                        emptyColor={emptyStarColor}
+                      />
+                    ))}
+                  </div>
                 </div>
-                <p className={`text-xs md:text-sm font-bold ${isDark ? 'text-white' : 'text-zinc-900'}`}>
-                  {isEn ? `Based on ${reviewsList.length} verified reviews` : `Dựa trên ${reviewsList.length} đánh giá xác thực`}
-                </p>
-                <p className={`text-[11px] font-medium ${isDark ? 'text-zinc-400' : 'text-zinc-500'}`}>
-                  {isEn ? '100% reviews from completed orders' : '100% đánh giá từ đơn hàng đã hoàn tất'}
-                </p>
+
+                <div className="text-left space-y-1 min-w-0">
+                  <p className={`text-sm md:text-[15px] font-extrabold leading-snug ${isDark ? 'text-white' : 'text-[#1c1208]'}`}>
+                    {isEn
+                      ? `${reviewsList.length} verified reviews`
+                      : `${reviewsList.length} đánh giá xác thực`}
+                  </p>
+                  <p className={`text-xs leading-relaxed ${isDark ? 'text-zinc-400' : 'text-[#6e6050]'}`}>
+                    {isEn
+                      ? '100% written by customers with completed orders.'
+                      : '100% nhận xét được gửi từ đơn hàng đã hoàn tất.'}
+                  </p>
+                </div>
+              </div>
+
+              {/* Right: 5 -> 1 Star Distribution Bars */}
+              <div className="md:col-span-7 space-y-2">
+                {[5, 4, 3, 2, 1].map((star) => {
+                  const count = starCounts[star] || 0;
+                  const pct = reviewsList.length > 0 ? Math.round((count / reviewsList.length) * 100) : 0;
+                  const isSelected = activeFilter === String(star);
+                  return (
+                    <button
+                      key={star}
+                      type="button"
+                      onClick={() => setActiveFilter(isSelected ? 'all' : (String(star) as '5' | '4' | '3' | '2' | '1'))}
+                      className={`w-full flex items-center gap-3 group cursor-pointer rounded-lg px-2 py-0.5 transition-colors ${
+                        isSelected
+                          ? isDark
+                            ? 'bg-white/[0.07]'
+                            : 'bg-[#f5eee1]'
+                          : isDark
+                            ? 'hover:bg-white/[0.04]'
+                            : 'hover:bg-[#faf5ec]'
+                      }`}
+                    >
+                      <span className={`w-11 text-left text-xs font-bold shrink-0 ${isDark ? 'text-zinc-300' : 'text-[#4a3e30]'}`}>
+                        {star} {isEn ? '★' : 'sao'}
+                      </span>
+                      <div className={`flex-1 h-2 rounded-full overflow-hidden ${isDark ? 'bg-white/10' : 'bg-[#ede4d6]'}`}>
+                        <div
+                          className="h-full rounded-full transition-all duration-500 bg-[#d99b1e]"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                      <span className={`w-8 text-right text-xs font-bold tabular-nums shrink-0 ${isDark ? 'text-zinc-400' : 'text-[#6e6050]'}`}>
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
-            {/* Right: Filter Pills */}
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              {[
-                { id: 'all', label: isEn ? `All (${reviewsList.length})` : `Tất cả (${reviewsList.length})` },
-                { id: '5', label: isEn ? '5 Stars' : '5 Sao' },
-                { id: '4', label: isEn ? '4 Stars' : '4 Sao' },
-                { id: '3', label: isEn ? '3 Stars' : '3 Sao' },
-                { id: 'photos', label: isEn ? 'With Photos' : 'Có hình ảnh' },
-              ].map((tab) => {
-                const active = activeFilter === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setActiveFilter(tab.id as any)}
-                    className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer border ${
-                      active
-                        ? 'bg-[#f5c043] text-zinc-950 border-[#f5c043] shadow-sm'
-                        : isDark
-                          ? 'bg-white/[0.04] border-white/10 text-zinc-300 hover:bg-white/[0.08]'
-                          : 'bg-zinc-100 border-zinc-200 text-zinc-700 hover:bg-zinc-200/80'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                );
-              })}
+            {/* Bottom Filter Strip */}
+            <div className={`px-6 md:px-7 py-3.5 border-t flex flex-wrap items-center justify-between gap-3 ${
+              isDark ? 'bg-black/25 border-white/[0.08]' : 'bg-[#f8f3ea]/80 border-[#ebe1d2]'
+            }`}>
+              <div className="flex flex-wrap items-center gap-2">
+                {[
+                  { id: 'all', label: isEn ? `All (${reviewsList.length})` : `Tất cả (${reviewsList.length})` },
+                  { id: '5', label: isEn ? `5 Stars (${starCounts[5]})` : `5 Sao (${starCounts[5]})` },
+                  { id: '4', label: isEn ? `4 Stars (${starCounts[4]})` : `4 Sao (${starCounts[4]})` },
+                  { id: '3', label: isEn ? `3 Stars (${starCounts[3]})` : `3 Sao (${starCounts[3]})` },
+                  ...(starCounts[2] > 0 ? [{ id: '2', label: isEn ? `2 Stars (${starCounts[2]})` : `2 Sao (${starCounts[2]})` }] : []),
+                  ...(starCounts[1] > 0 ? [{ id: '1', label: isEn ? `1 Star (${starCounts[1]})` : `1 Sao (${starCounts[1]})` }] : []),
+                  { id: 'photos', label: isEn ? `With Photos (${photoCount})` : `Có hình ảnh (${photoCount})` },
+                ].map((tab) => {
+                  const active = activeFilter === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setActiveFilter(tab.id as any)}
+                      className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer border ${
+                        active
+                          ? isDark
+                            ? 'bg-[#f5c043] text-zinc-950 border-[#f5c043] shadow-sm'
+                            : 'bg-[#1c1208] text-[#fffdf9] border-[#1c1208] shadow-sm'
+                          : isDark
+                            ? 'bg-transparent border-white/15 text-zinc-300 hover:border-white/30 hover:text-white'
+                            : 'bg-white/80 border-[#dfd3bf] text-[#4a3e30] hover:border-[#b9a78e] hover:text-[#1c1208]'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {activeFilter !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => setActiveFilter('all')}
+                  className={`text-xs font-bold underline underline-offset-2 cursor-pointer ${
+                    isDark ? 'text-[#f5c043] hover:text-amber-300' : 'text-[#9f280a] hover:text-[#7c1d06]'
+                  }`}
+                >
+                  {isEn ? 'Clear filter' : 'Xem tất cả'}
+                </button>
+              )}
             </div>
-          </div>
+          </section>
         )}
 
         {/* LAYOUT: Conditional grid */}
-        <div className={`grid grid-cols-1 ${showForm ? 'lg:grid-cols-12' : ''} gap-8 items-start`}>
+        <div className={`grid grid-cols-1 ${showForm ? 'lg:grid-cols-12' : ''} gap-7 items-start`}>
 
           {/* LEFT COLUMN: REVIEW FORM (only when showForm is true) */}
           {showForm && (
-            <div className={`lg:col-span-5 border rounded-3xl p-6 md:p-7 space-y-5 shadow-xl flex flex-col text-left transition-all duration-300 ${
-              isDark ? 'bg-[#161311] border-white/[0.08]' : 'bg-white border-zinc-200'
+            <div className={`lg:col-span-5 border rounded-2xl p-6 md:p-7 space-y-5 backdrop-blur-md flex flex-col text-left transition-all duration-300 ${
+              isDark
+                ? 'bg-[#171310]/94 border-white/[0.1] shadow-2xl'
+                : 'bg-[#fffdf9]/95 border-[#e2d6c3] shadow-[0_12px_34px_rgba(28,18,8,0.08)]'
             }`}>
               {orderId && !editingReviewId && (
                 <div>
-                  <span className="px-3 py-1 rounded-full bg-[#007a3f]/15 border border-[#007a3f]/30 text-[#10b981] text-xs font-bold">
-                    {isEn ? `Order #PIZZA-${orderId}` : `Đơn hàng #PIZZA-${orderId}`}
+                  <span className={`inline-block text-[11px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-sm border ${
+                    isDark
+                      ? 'border-[#f5c043]/40 text-[#f5c043]'
+                      : 'border-[#235328]/40 text-[#235328]'
+                  }`}>
+                    {isEn ? `Order #${orderId}` : `Đơn hàng #${orderId}`}
                   </span>
                 </div>
               )}
 
               <div className="space-y-1">
-                <h3 className={`text-xl font-black uppercase tracking-wide leading-tight ${isDark ? 'text-white' : 'text-zinc-900'}`}>
+                <h3 className={`text-xl font-black uppercase tracking-wide leading-tight ${isDark ? 'text-white' : 'text-[#1c1208]'}`}>
                   {editingReviewId
                     ? isEn
-                      ? 'EDIT REVIEW'
-                      : 'CHỈNH SỬA ĐÁNH GIÁ'
+                      ? 'Edit Review'
+                      : 'Chỉnh sửa đánh giá'
                     : isEn
-                      ? 'RATE YOUR DISHES'
-                      : 'ĐÁNH GIÁ MÓN ĂN'}
+                      ? 'Rate Your Dishes'
+                      : 'Đánh giá món ăn'}
                 </h3>
-                <p className={`text-xs font-medium leading-relaxed ${isDark ? 'text-zinc-400' : 'text-zinc-600'}`}>
+                <p className={`text-xs font-medium leading-relaxed ${isDark ? 'text-zinc-400' : 'text-[#6e6050]'}`}>
                   {editingReviewId
                     ? isEn
-                      ? 'Update your rating and experience at Pizza & Pasta Inn.'
-                      : 'Cập nhật lại đánh giá và trải nghiệm của bạn tại Pizza & Pasta Inn.'
+                      ? 'Update your rating and experience at Pizza Genie.'
+                      : 'Cập nhật lại đánh giá và trải nghiệm của bạn tại Pizza Genie.'
                     : isEn
                       ? 'Please rate each dish in your order and share your experience.'
                       : 'Hãy chấm sao cho từng món ăn trong đơn hàng và chia sẻ cảm nhận của bạn.'}
@@ -509,21 +636,21 @@ export default function ReviewsPage() {
               {/* Per-Item Ratings */}
               {orderItems.length > 0 && (
                 <div className="space-y-2.5">
-                  <span className={`text-[11px] font-extrabold tracking-wider uppercase block ${isDark ? 'text-zinc-400' : 'text-zinc-600'}`}>
+                  <span className={`text-[11px] font-extrabold tracking-wider uppercase block ${isDark ? 'text-zinc-400' : 'text-[#5c4d3c]'}`}>
                     {isEn ? 'Rate Each Dish (*)' : 'Chấm sao từng món (*)'}
                   </span>
                   <div className="space-y-2.5">
                     {orderItems.map((item, idx) => (
                       <div
                         key={idx}
-                        className={`flex items-center flex-wrap sm:flex-nowrap gap-3 p-3 rounded-2xl border transition-all ${
+                        className={`flex items-center flex-wrap sm:flex-nowrap gap-3 p-3 rounded-xl border transition-all ${
                           isDark
                             ? 'bg-white/[0.03] border-white/[0.08]'
-                            : 'bg-zinc-50 border-zinc-200'
+                            : 'bg-[#f8f3ea] border-[#e6dbc8]'
                         }`}
                       >
                         {item.image ? (
-                          <div className="w-11 h-11 rounded-xl overflow-hidden shrink-0 border border-white/10 shadow-sm">
+                          <div className="w-11 h-11 rounded-lg overflow-hidden shrink-0 border border-black/10 shadow-sm">
                             <img
                               src={item.image.startsWith('http') ? item.image : `${BACKEND_URL}${item.image}`}
                               alt={item.name}
@@ -531,17 +658,17 @@ export default function ReviewsPage() {
                             />
                           </div>
                         ) : (
-                          <div className={`w-11 h-11 rounded-xl shrink-0 flex items-center justify-center ${isDark ? 'bg-zinc-800 text-zinc-500' : 'bg-zinc-200 text-zinc-500'}`}>
+                          <div className={`w-11 h-11 rounded-lg shrink-0 flex items-center justify-center ${isDark ? 'bg-zinc-800 text-zinc-500' : 'bg-[#ede4d6] text-[#7c6c59]'}`}>
                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 2l1.578 4.657A2 2 0 0 0 6.484 8H21" /><path d="M6 8v13" /><path d="M13 8v13" /><path d="M6 15h7" /><path d="M6 11h7" /></svg>
                           </div>
                         )}
 
                         <div className="flex-1 min-w-0">
-                          <span className={`text-xs font-bold block truncate ${isDark ? 'text-white' : 'text-zinc-900'}`}>
+                          <span className={`text-xs font-bold block truncate ${isDark ? 'text-white' : 'text-[#1c1208]'}`}>
                             {td(item.name)}
                           </span>
                           {item.quantity > 1 && (
-                            <span className={`text-[10px] font-medium ${isDark ? 'text-zinc-400' : 'text-zinc-500'}`}>
+                            <span className={`text-[10.5px] font-medium ${isDark ? 'text-zinc-400' : 'text-[#7c6c59]'}`}>
                               {isEn ? `Qty: x${item.quantity}` : `Số lượng: x${item.quantity}`}
                             </span>
                           )}
@@ -553,6 +680,7 @@ export default function ReviewsPage() {
                               key={star}
                               filled={star <= (itemRatings[item.name] || 0)}
                               size={20}
+                              emptyColor={emptyStarColor}
                               onClick={() => setItemRatings(prev => ({ ...prev, [item.name]: star }))}
                             />
                           ))}
@@ -565,14 +693,14 @@ export default function ReviewsPage() {
 
               {/* Review Text */}
               <div className="space-y-2">
-                <span className={`text-[11px] font-extrabold tracking-wider uppercase block ${isDark ? 'text-zinc-400' : 'text-zinc-600'}`}>
+                <span className={`text-[11px] font-extrabold tracking-wider uppercase block ${isDark ? 'text-zinc-400' : 'text-[#5c4d3c]'}`}>
                   {isEn ? 'Your Comment' : 'Nhận xét của bạn'}
                 </span>
                 <textarea
-                  className={`w-full border rounded-2xl p-3.5 text-sm focus:outline-none transition-colors ${
+                  className={`w-full border rounded-xl p-3.5 text-sm focus:outline-none transition-colors ${
                     isDark
                       ? 'bg-white/[0.04] border-white/10 focus:border-[#f5c043] text-white placeholder-zinc-500'
-                      : 'bg-zinc-50 border-zinc-200 focus:border-[#007a3f] text-zinc-900 placeholder-zinc-400'
+                      : 'bg-white border-[#dfd3bf] focus:border-[#9f280a] text-[#1c1208] placeholder-[#9a8b78]'
                   }`}
                   placeholder={
                     isEn
@@ -587,18 +715,18 @@ export default function ReviewsPage() {
 
               {/* Attached Images */}
               <div className="space-y-2">
-                <span className={`text-[11px] font-extrabold tracking-wider uppercase block ${isDark ? 'text-zinc-400' : 'text-zinc-600'}`}>
+                <span className={`text-[11px] font-extrabold tracking-wider uppercase block ${isDark ? 'text-zinc-400' : 'text-[#5c4d3c]'}`}>
                   {isEn ? 'Photos (Max 5)' : 'Hình ảnh thực tế (Tối đa 5 ảnh)'}
                 </span>
 
                 <div className="flex flex-wrap gap-3 items-center">
                   {reviewImages.map((img, idx) => (
-                    <div key={idx} className="relative w-16 h-16 rounded-xl overflow-hidden border border-white/10 group shadow-md shrink-0 select-none">
+                    <div key={idx} className="relative w-16 h-16 rounded-xl overflow-hidden border border-black/10 group shadow-sm shrink-0 select-none">
                       <img src={img} alt="Review photo" className="w-full h-full object-cover" />
                       <button
                         type="button"
                         onClick={() => handleRemovePhoto(idx)}
-                        className="absolute inset-0 bg-black/65 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white transition-opacity font-bold text-xs"
+                        className="absolute inset-0 bg-black/65 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white transition-opacity font-bold text-xs cursor-pointer"
                       >
                         {isEn ? 'Remove' : 'Xóa'}
                       </button>
@@ -613,11 +741,11 @@ export default function ReviewsPage() {
                       className={`w-16 h-16 rounded-xl border-2 border-dashed flex flex-col items-center justify-center transition-all select-none focus:outline-none cursor-pointer ${
                         isDark
                           ? 'border-white/15 hover:border-[#f5c043]/50 bg-white/[0.02] text-zinc-400 hover:text-white'
-                          : 'border-zinc-300 hover:border-[#007a3f]/50 bg-zinc-50 text-zinc-500 hover:text-zinc-800'
+                          : 'border-[#d4c6b1] hover:border-[#9f280a]/60 bg-[#faf5ec] text-[#7c6c59] hover:text-[#1c1208]'
                       } ${isUploading ? 'opacity-50 cursor-not-allowed' : ''}`}
                     >
                       <CameraIcon size={18} />
-                      <span className="text-[8px] font-black mt-1 tracking-wider uppercase">
+                      <span className="text-[8.5px] font-extrabold mt-1 tracking-wider uppercase">
                         {isUploading ? (isEn ? 'Uploading...' : 'Đang tải...') : (isEn ? 'Add Photo' : 'Thêm ảnh')}
                       </span>
                     </button>
@@ -640,7 +768,7 @@ export default function ReviewsPage() {
                   className={`w-full font-extrabold text-xs tracking-wider uppercase py-3.5 rounded-xl shadow-md active:scale-[0.99] transition-all cursor-pointer ${
                     isDark
                       ? 'bg-[#f5c043] hover:bg-[#eab308] text-zinc-950'
-                      : 'bg-[#007a3f] hover:bg-[#006332] text-white'
+                      : 'bg-[#235328] hover:bg-[#1a3f1e] text-white'
                   }`}
                 >
                   {editingReviewId
@@ -658,14 +786,14 @@ export default function ReviewsPage() {
                     className={`w-full font-bold text-xs tracking-wider uppercase py-3 rounded-xl border transition-all cursor-pointer ${
                       isDark
                         ? 'border-white/10 hover:border-white/20 text-zinc-400 hover:text-white'
-                        : 'border-zinc-200 hover:border-zinc-300 text-zinc-600 hover:text-zinc-900'
+                        : 'border-[#dfd3bf] hover:border-[#b9a78e] text-[#5c4d3c] hover:text-[#1c1208]'
                     }`}
                   >
                     {isEn ? 'Cancel Edit' : 'Hủy chỉnh sửa'}
                   </button>
                 )}
                 {submitted && (
-                  <p className="text-center text-[#10b981] text-xs font-bold mt-2 animate-fadeIn">
+                  <p className={`text-center text-xs font-bold mt-2 animate-fadeIn ${isDark ? 'text-emerald-400' : 'text-[#235328]'}`}>
                     {isEn ? 'Thank you! Your review has been submitted.' : 'Cảm ơn bạn! Đánh giá đã được gửi thành công.'}
                   </p>
                 )}
@@ -674,13 +802,15 @@ export default function ReviewsPage() {
           )}
 
           {/* RIGHT COLUMN: REVIEWS LIST */}
-          <div className={`${showForm ? 'lg:col-span-7' : ''} space-y-4 flex flex-col text-left`}>
+          <div className={`${showForm ? 'lg:col-span-7' : ''} flex flex-col text-left`}>
 
             {/* Loading State */}
             {reviewsLoading && (
-              <div className={`border rounded-3xl p-12 text-center shadow-sm ${isDark ? 'bg-[#161311] border-white/[0.08]' : 'bg-white border-zinc-200'}`}>
-                <div className="animate-spin w-8 h-8 border-2 border-[#f5c043] border-t-transparent rounded-full mx-auto mb-4" />
-                <p className={`text-xs font-bold uppercase tracking-wider ${isDark ? 'text-zinc-400' : 'text-zinc-500'}`}>
+              <div className={`border rounded-2xl p-12 text-center backdrop-blur-md ${
+                isDark ? 'bg-[#171310]/92 border-white/[0.1]' : 'bg-[#fffdf9]/94 border-[#e2d6c3]'
+              }`}>
+                <div className="animate-spin w-8 h-8 border-2 border-[#d99b1e] border-t-transparent rounded-full mx-auto mb-4" />
+                <p className={`text-xs font-bold uppercase tracking-wider ${isDark ? 'text-zinc-400' : 'text-[#6e6050]'}`}>
                   {isEn ? 'Loading customer reviews...' : 'Đang tải danh sách đánh giá...'}
                 </p>
               </div>
@@ -688,186 +818,217 @@ export default function ReviewsPage() {
 
             {/* Empty State */}
             {!reviewsLoading && filteredReviews.length === 0 && (
-              <div className={`border rounded-3xl p-12 text-center shadow-sm space-y-3 ${isDark ? 'bg-[#161311] border-white/[0.08]' : 'bg-white border-zinc-200'}`}>
-                <div className={`w-14 h-14 rounded-2xl mx-auto flex items-center justify-center ${isDark ? 'bg-white/[0.04] text-zinc-400' : 'bg-zinc-100 text-zinc-500'}`}>
-                  <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>
+              <div className={`border rounded-2xl p-12 text-center backdrop-blur-md space-y-3 ${
+                isDark ? 'bg-[#171310]/92 border-white/[0.1]' : 'bg-[#fffdf9]/94 border-[#e2d6c3]'
+              }`}>
+                <div className={`w-12 h-12 rounded-xl mx-auto flex items-center justify-center ${
+                  isDark ? 'bg-white/[0.05] text-zinc-400' : 'bg-[#f4ede1] text-[#7c6c59]'
+                }`}>
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>
                 </div>
                 <div className="space-y-1">
-                  <h4 className={`text-base font-extrabold uppercase ${isDark ? 'text-white' : 'text-zinc-900'}`}>
+                  <h4 className={`text-base font-extrabold uppercase ${isDark ? 'text-white' : 'text-[#1c1208]'}`}>
                     {isEn ? 'No matching reviews found' : 'Chưa có đánh giá phù hợp'}
                   </h4>
-                  <p className={`text-xs font-medium leading-relaxed max-w-sm mx-auto ${isDark ? 'text-zinc-400' : 'text-zinc-500'}`}>
+                  <p className={`text-xs font-medium leading-relaxed max-w-sm mx-auto ${isDark ? 'text-zinc-400' : 'text-[#6e6050]'}`}>
                     {isEn
-                      ? 'Try selecting another filter or place an order to be the first to share your experience!'
-                      : 'Hãy thử chọn bộ lọc khác hoặc đặt món ngay để trở thành người đầu tiên chia sẻ cảm nhận!'}
+                      ? 'Try selecting another filter or place an order to share your experience.'
+                      : 'Hãy thử chọn bộ lọc khác hoặc đặt món ngay để chia sẻ cảm nhận của bạn.'}
                   </p>
                 </div>
               </div>
             )}
 
-            {/* Reviews List */}
+            {/* Reviews Grid: 2 balanced columns when browsing, 1 column beside form */}
             {!reviewsLoading && filteredReviews.length > 0 && (
-              <div className="space-y-4">
+              <div className={`grid grid-cols-1 ${showForm ? '' : 'md:grid-cols-2'} gap-5`}>
                 {filteredReviews.map((review) => (
-                  <div
+                  <article
                     key={review.id}
-                    className={`border rounded-3xl p-5 md:p-6 space-y-4 transition-all animate-fadeIn ${
+                    className={`border rounded-2xl p-5 sm:p-6 flex flex-col justify-between gap-4 backdrop-blur-md transition-all duration-200 animate-fadeIn ${
                       isDark
-                        ? 'bg-[#161311] border-white/[0.08] hover:border-white/15 shadow-lg'
-                        : 'bg-white border-zinc-200 hover:border-zinc-300 shadow-sm'
+                        ? 'bg-[#171310]/92 border-white/[0.1] hover:border-white/20 shadow-[0_12px_30px_rgba(0,0,0,0.4)]'
+                        : 'bg-[#fffdf9]/95 border-[#e2d6c3] hover:border-[#cbbba3] shadow-[0_8px_24px_rgba(28,18,8,0.06)]'
                     }`}
                   >
-                    {/* Header: Avatar + Name + Time vs Stars */}
-                    <div className="flex items-start justify-between gap-4">
-                      <div className="flex items-center gap-3">
-                        <div className={`w-10 h-10 rounded-full flex items-center justify-center font-black text-sm shrink-0 ${
-                          isDark
-                            ? 'bg-[#f5c043]/15 text-[#f5c043] border border-[#f5c043]/30'
-                            : 'bg-[#ee2828]/10 text-[#ee2828] border border-[#ee2828]/20'
-                        }`}>
-                          {review.name.charAt(0)}
-                        </div>
-                        <div>
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className={`font-extrabold text-sm md:text-[15px] uppercase tracking-wide ${
-                              isDark ? 'text-white' : 'text-zinc-900'
+                    <div className="space-y-4">
+                      {/* Header: Monogram + Name + Order meta vs Stars */}
+                      <div className={`flex items-start justify-between gap-3 pb-3.5 border-b ${
+                        isDark ? 'border-white/[0.08]' : 'border-[#efe7da]'
+                      }`}>
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className={`w-10 h-10 rounded-full flex items-center justify-center font-black text-sm shrink-0 uppercase ${
+                            isDark
+                              ? 'bg-[#f5c043]/15 text-[#f5c043] border border-[#f5c043]/30'
+                              : 'bg-[#2a1f16] text-[#f9f1e2]'
+                          }`}>
+                            {review.name.charAt(0)}
+                          </div>
+                          <div className="min-w-0">
+                            <h3 className={`font-extrabold text-sm sm:text-[15px] uppercase tracking-wide truncate ${
+                              isDark ? 'text-white' : 'text-[#1c1208]'
                             }`}>
                               {review.name}
-                            </span>
-                            {review.orderId && review.orderId !== 'ONLINE' && (
-                              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                                isDark
-                                  ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-400'
-                                  : 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                              }`}>
-                                {isEn ? `Verified Order #${review.orderId}` : `Đã mua hàng #${review.orderId}`}
-                              </span>
-                            )}
-                          </div>
-                          <span className={`text-[11px] font-medium block mt-0.5 ${isDark ? 'text-zinc-500' : 'text-zinc-500'}`}>
-                            {review.time}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1 shrink-0 bg-[#f5c043]/10 border border-[#f5c043]/25 px-2.5 py-1 rounded-full">
-                        {[1, 2, 3, 4, 5].map((star) => (
-                          <StarIcon key={star} filled={star <= review.rating} size={14} />
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Comment Text */}
-                    <p className={`text-sm md:text-[14.5px] leading-relaxed font-medium ${
-                      isDark ? 'text-zinc-200' : 'text-zinc-700'
-                    }`}>
-                      {review.comment}
-                    </p>
-
-                    {/* Per-Item Ratings as Compact Chips */}
-                    {review.itemRatings && review.itemRatings.length > 0 && (
-                      <div className="flex flex-wrap gap-2 pt-0.5">
-                        {review.itemRatings.map((ir, idx) => (
-                          <div
-                            key={idx}
-                            className={`inline-flex items-center gap-2.5 px-3 py-1.5 rounded-xl border ${
-                              isDark
-                                ? 'bg-white/[0.03] border-white/[0.07]'
-                                : 'bg-zinc-50 border-zinc-200/90'
-                            }`}
-                          >
-                            {ir.dish_image ? (
-                              <div className="w-6 h-6 rounded-full overflow-hidden shrink-0 border border-white/10">
-                                <img
-                                  src={ir.dish_image.startsWith('http') ? ir.dish_image : `${BACKEND_URL}${ir.dish_image}`}
-                                  alt={ir.dish_name}
-                                  className="w-full h-full object-cover"
-                                />
-                              </div>
-                            ) : null}
-                            <span className={`text-xs font-bold ${isDark ? 'text-zinc-200' : 'text-zinc-800'}`}>
-                              {td(ir.dish_name)}
-                            </span>
-                            <div className="flex gap-0.5 shrink-0">
-                              {[1, 2, 3, 4, 5].map((star) => (
-                                <StarIcon key={star} filled={star <= ir.rating_star} size={11} />
-                              ))}
+                            </h3>
+                            <div className={`flex items-center gap-1.5 flex-wrap text-[11.5px] mt-0.5 ${
+                              isDark ? 'text-zinc-400' : 'text-[#776857]'
+                            }`}>
+                              <span>{review.time}</span>
+                              {review.orderId && review.orderId !== 'ONLINE' && (
+                                <>
+                                  <span>·</span>
+                                  <span className={`font-semibold ${isDark ? 'text-emerald-400/90' : 'text-[#235328]'}`}>
+                                    {isEn ? `Order #${review.orderId}` : `Đơn #${review.orderId}`}
+                                  </span>
+                                </>
+                              )}
                             </div>
                           </div>
-                        ))}
-                      </div>
-                    )}
+                        </div>
 
-                    {/* Attached Images */}
-                    {review.images.length > 0 && (
-                      <div className="flex flex-wrap gap-2.5 pt-1">
-                        {review.images.map((img, idx) => (
-                          <div
-                            key={idx}
-                            className={`relative w-20 h-20 rounded-2xl overflow-hidden border shadow-sm ${
-                              isDark ? 'border-white/10' : 'border-zinc-200'
-                            }`}
-                          >
-                            <img src={img} alt="Customer review photo" className="w-full h-full object-cover" />
+                        <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
+                          <div className="flex items-center gap-0.5">
+                            {[1, 2, 3, 4, 5].map((star) => (
+                              <StarIcon
+                                key={star}
+                                filled={star <= review.rating}
+                                size={14}
+                                emptyColor={emptyStarColor}
+                              />
+                            ))}
                           </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {/* Shop Reply Container */}
-                    {review.shopReply && (
-                      <div className={`mt-2 rounded-2xl border p-4 relative text-left ${
-                        isDark
-                          ? 'bg-[#007a3f]/10 border-[#007a3f]/25'
-                          : 'bg-emerald-50/70 border-emerald-200/80'
-                      }`}>
-                        <div className="flex items-center gap-2 mb-1">
-                          <span className={`text-[#007a3f] ${isDark ? 'text-emerald-400' : 'text-[#007a3f]'}`}>
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className="inline">
-                              <polyline points="9 17 4 12 9 7" />
-                              <path d="M20 18v-2a4 4 0 0 0-4-4H4" />
-                            </svg>
-                          </span>
-                          <span className={`text-[11px] font-black uppercase tracking-wider ${isDark ? 'text-emerald-400' : 'text-[#007a3f]'}`}>
-                            {isEn ? 'Reply from Pizza & Pasta Inn' : 'Phản hồi từ Pizza & Pasta Inn'}
+                          <span className={`text-xs font-extrabold tabular-nums ${
+                            isDark ? 'text-[#f5c043]' : 'text-[#57493a]'
+                          }`}>
+                            {Number(review.rating).toFixed(1)}
                           </span>
                         </div>
-                        <p className={`text-xs md:text-[13.5px] leading-relaxed font-medium ${
-                          isDark ? 'text-zinc-200' : 'text-zinc-700'
-                        }`}>
-                          {review.shopReply}
-                        </p>
                       </div>
-                    )}
 
-                    {/* User Actions (Edit / Delete) */}
-                    {user && review.userId === user.user_id && (
-                      <div className={`flex items-center justify-end gap-2 pt-2 border-t ${isDark ? 'border-white/[0.06]' : 'border-zinc-100'}`}>
-                        <button
-                          type="button"
-                          onClick={() => handleStartEdit(review)}
-                          className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                            isDark
-                              ? 'bg-amber-500/10 text-amber-400 hover:bg-amber-500/20'
-                              : 'bg-amber-50 text-amber-700 hover:bg-amber-100'
-                          }`}
-                        >
-                          {isEn ? 'Edit' : 'Chỉnh sửa'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteReview(review.id)}
-                          className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                            isDark
-                              ? 'bg-rose-500/10 text-rose-400 hover:bg-rose-500/20'
-                              : 'bg-rose-50 text-rose-600 hover:bg-rose-100'
-                          }`}
-                        >
-                          {isEn ? 'Delete' : 'Xóa'}
-                        </button>
-                      </div>
-                    )}
-                  </div>
+                      {/* Comment Text */}
+                      {review.comment && (
+                        <p className={`text-[15px] leading-relaxed ${
+                          isDark ? 'text-zinc-200' : 'text-[#2b2117]'
+                        }`}>
+                          &ldquo;{review.comment}&rdquo;
+                        </p>
+                      )}
+
+                      {/* Per-Item Ratings */}
+                      {review.itemRatings && review.itemRatings.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                          {review.itemRatings.map((ir, idx) => (
+                            <div
+                              key={idx}
+                              className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl border ${
+                                isDark
+                                  ? 'bg-white/[0.04] border-white/[0.08]'
+                                  : 'bg-[#f8f3ea] border-[#e8decb]'
+                              }`}
+                            >
+                              {ir.dish_image ? (
+                                <div className="w-6 h-6 rounded-full overflow-hidden shrink-0 border border-black/10">
+                                  <img
+                                    src={ir.dish_image.startsWith('http') ? ir.dish_image : `${BACKEND_URL}${ir.dish_image}`}
+                                    alt={ir.dish_name}
+                                    className="w-full h-full object-cover"
+                                  />
+                                </div>
+                              ) : null}
+                              <span className={`text-xs font-bold ${isDark ? 'text-zinc-200' : 'text-[#2b2117]'}`}>
+                                {td(ir.dish_name)}
+                              </span>
+                              <div className="flex gap-0.5 shrink-0">
+                                {[1, 2, 3, 4, 5].map((star) => (
+                                  <StarIcon
+                                    key={star}
+                                    filled={star <= ir.rating_star}
+                                    size={11}
+                                    emptyColor={emptyStarColor}
+                                  />
+                                ))}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Attached Images (click to zoom) */}
+                      {review.images.length > 0 && (
+                        <div className="flex flex-wrap gap-2.5">
+                          {review.images.map((img, idx) => (
+                            <button
+                              key={idx}
+                              type="button"
+                              onClick={() => setLightboxImage(img)}
+                              className={`relative w-20 h-20 sm:w-22 sm:h-22 rounded-xl overflow-hidden border shadow-sm cursor-pointer group ${
+                                isDark ? 'border-white/10' : 'border-[#e2d6c3]'
+                              }`}
+                              title={isEn ? 'View full image' : 'Xem ảnh lớn'}
+                            >
+                              <img
+                                src={img}
+                                alt="Customer review photo"
+                                className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                              />
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Footer of card: Shop Reply & Edit/Delete */}
+                    <div className="space-y-3">
+                      {review.shopReply && (
+                        <div className={`rounded-r-xl border-l-[3px] px-4 py-3 text-left ${
+                          isDark
+                            ? 'bg-white/[0.04] border-[#f5c043]'
+                            : 'bg-[#f6f1e7] border-[#235328]'
+                        }`}>
+                          <span className={`block text-[11px] font-extrabold uppercase tracking-wider mb-1 ${
+                            isDark ? 'text-[#f5c043]' : 'text-[#235328]'
+                          }`}>
+                            {isEn ? 'Reply from Pizza Genie' : 'Phản hồi từ Pizza Genie'}
+                          </span>
+                          <p className={`text-xs sm:text-[13.5px] leading-relaxed ${
+                            isDark ? 'text-zinc-200' : 'text-[#3f3326]'
+                          }`}>
+                            {review.shopReply}
+                          </p>
+                        </div>
+                      )}
+
+                      {user && review.userId === user.user_id && (
+                        <div className={`flex items-center justify-end gap-3 pt-2.5 border-t ${
+                          isDark ? 'border-white/[0.07]' : 'border-[#efe7da]'
+                        }`}>
+                          <button
+                            type="button"
+                            onClick={() => handleStartEdit(review)}
+                            className={`text-xs font-bold transition-colors cursor-pointer ${
+                              isDark
+                                ? 'text-zinc-300 hover:text-[#f5c043]'
+                                : 'text-[#5c4d3c] hover:text-[#1c1208]'
+                            }`}
+                          >
+                            {isEn ? 'Edit' : 'Chỉnh sửa'}
+                          </button>
+                          <span className={isDark ? 'text-white/15' : 'text-[#d8ccb8]'}>|</span>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteReview(review.id)}
+                            className={`text-xs font-bold transition-colors cursor-pointer ${
+                              isDark
+                                ? 'text-rose-400 hover:text-rose-300'
+                                : 'text-[#b42318] hover:text-[#8a1911]'
+                            }`}
+                          >
+                            {isEn ? 'Delete' : 'Xóa'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </article>
                 ))}
               </div>
             )}
@@ -877,6 +1038,30 @@ export default function ReviewsPage() {
         </div>
 
       </main>
+
+      {/* Lightbox xem ảnh đánh giá phóng to */}
+      {lightboxImage && (
+        <div
+          onClick={() => setLightboxImage(null)}
+          className="fixed inset-0 z-[1300] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150 cursor-zoom-out"
+        >
+          <div className="relative max-w-3xl max-h-[85vh]" onClick={(e) => e.stopPropagation()}>
+            <img
+              src={lightboxImage}
+              alt="Review photo full size"
+              className="max-w-full max-h-[85vh] rounded-2xl object-contain shadow-2xl border border-white/15"
+            />
+            <button
+              type="button"
+              onClick={() => setLightboxImage(null)}
+              aria-label={isEn ? 'Close image' : 'Đóng ảnh'}
+              className="absolute -top-3 -right-3 w-9 h-9 rounded-full bg-black/80 hover:bg-black text-white border border-white/20 flex items-center justify-center text-lg font-bold cursor-pointer shadow-lg"
+            >
+              &times;
+            </button>
+          </div>
+        </div>
+      )}
 
       <Footer />
     </div>

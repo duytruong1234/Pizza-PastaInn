@@ -3,7 +3,7 @@ import Breadcrumb from "@/components/Breadcrumbs/Breadcrumb";
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {
-  title: "Cảnh báo - Pizza & Pasta Inn Admin",
+  title: "Cảnh báo - Pizza Genie Admin",
   // other metadata
 };
 

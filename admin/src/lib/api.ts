@@ -1,4 +1,4 @@
-// Cấu hình API — kết nối tới backend Pizza&PastaInn
+// Cấu hình API — kết nối tới backend Pizza Genie
 import axios from "axios";
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
@@ -6,7 +6,7 @@ export const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000
 // Tạo axios instance với base URL của backend
 export const api = axios.create({
   baseURL: API_URL,
-  timeout: 15000,
+  timeout: 30000,
   headers: {
     "Content-Type": "application/json",
   },
@@ -47,6 +47,7 @@ api.interceptors.response.use(
     ) {
       localStorage.removeItem("admin_token");
       localStorage.removeItem("admin_user");
+      document.cookie = "admin_token=; Path=/; Max-Age=0; SameSite=Lax";
       window.location.href = "/auth/sign-in";
     }
     return Promise.reject(error);

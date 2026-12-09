@@ -188,7 +188,7 @@ export default function HeroBanner({
             <Image
               key={activeSlide}
               src={SLIDE_PHOTOS[activeSlide]}
-              alt="Pizza & Pasta Inn"
+              alt="Pizza Genie"
               fill
               priority={activeSlide === 0}
               sizes="(max-width: 1380px) 100vw, 1380px"

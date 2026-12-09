@@ -11,7 +11,7 @@
     "start_date": "2025-01-01",
     "end_date": "2027-12-31",
     "usage_limit": 500,
-    "used_count": 26,
+    "used_count": 13,
     "is_active": true
   },
   {
@@ -26,7 +26,7 @@
     "start_date": "2025-01-01",
     "end_date": "2027-12-31",
     "usage_limit": 500,
-    "used_count": 45,
+    "used_count": 22,
     "is_active": true
   },
   {
@@ -41,7 +41,7 @@
     "start_date": "2025-01-01",
     "end_date": "2027-12-31",
     "usage_limit": 1000,
-    "used_count": 68,
+    "used_count": 28,
     "is_active": true
   },
   {
@@ -56,7 +56,7 @@
     "start_date": "2025-01-01",
     "end_date": "2027-12-31",
     "usage_limit": 300,
-    "used_count": 16,
+    "used_count": 45,
     "is_active": true
   },
   {
@@ -71,7 +71,7 @@
     "start_date": "2025-01-01",
     "end_date": "2027-12-31",
     "usage_limit": 200,
-    "used_count": 9,
+    "used_count": 18,
     "is_active": true
   }
 ]

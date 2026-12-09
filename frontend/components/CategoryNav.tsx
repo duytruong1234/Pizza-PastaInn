@@ -3,9 +3,8 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Search, X, Clock, Flame, ArrowUpRight, UtensilsCrossed } from 'lucide-react';
+import { Search, X, Clock, ArrowUpRight, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useUI } from '@/components/UIProvider';
-import { useRecommendationStore } from '@/store/recommendationStore';
 import { API_BASE, BACKEND_URL } from '@/lib/config';
 import { formatPrice } from '@/lib/utils';
 import HalfHalfModal from './HalfHalfModal';
@@ -63,12 +62,12 @@ export default function CategoryNav({
   const router = useRouter();
   const searchParams = useSearchParams();
   const { theme, isCartOpen, isCartPinned, lang, td } = useUI();
-  const openQuiz = useRecommendationStore((s) => s.openQuiz);
   const isLight = theme === 'light';
   const isEn = lang === 'en';
 
   const urlSearch = searchParams.get('search') || '';
   const activeCategoryParam = searchParams.get('category');
+  const activeDietParam = searchParams.get('diet');
 
   const [searchQuery, setSearchQuery] = useState(urlSearch);
   const [debouncedQuery, setDebouncedQuery] = useState(urlSearch);
@@ -147,30 +146,59 @@ export default function CategoryNav({
     return () => mainEl.removeEventListener('scroll', handleScroll);
   }, []);
 
-  // Kiểm tra trạng thái tràn ngang của hàng pill để hiện/ẩn lớp mờ mép phải/trái
+  // Kiểm tra trạng thái tràn ngang của hàng pill để hiện/ẩn nút cuộn trái/phải
   const checkPillOverflow = useCallback(() => {
     const el = pillScrollRef.current;
     if (!el) return;
-    setCanScrollPillsLeft(el.scrollLeft > 6);
-    setCanScrollPillsRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 6);
+    setCanScrollPillsLeft(el.scrollLeft > 4);
+    setCanScrollPillsRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  }, []);
+
+  const scrollPillsBy = useCallback((delta: number) => {
+    const el = pillScrollRef.current;
+    if (!el) return;
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    el.scrollBy({
+      left: delta,
+      behavior: prefersReducedMotion ? 'auto' : 'smooth',
+    });
   }, []);
 
   useEffect(() => {
     checkPillOverflow();
+    const timer = setTimeout(checkPillOverflow, 180);
     const el = pillScrollRef.current;
+    let observer: ResizeObserver | null = null;
+    const handleWheel = (e: WheelEvent) => {
+      if (!el || el.scrollWidth <= el.clientWidth) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        el.scrollLeft += e.deltaY;
+      }
+    };
     if (el) {
       el.addEventListener('scroll', checkPillOverflow, { passive: true });
+      el.addEventListener('wheel', handleWheel, { passive: false });
+      if (typeof ResizeObserver !== 'undefined') {
+        observer = new ResizeObserver(checkPillOverflow);
+        observer.observe(el);
+      }
     }
     window.addEventListener('resize', checkPillOverflow);
     return () => {
+      clearTimeout(timer);
       if (el) {
         el.removeEventListener('scroll', checkPillOverflow);
+        el.removeEventListener('wheel', handleWheel);
       }
+      observer?.disconnect();
       window.removeEventListener('resize', checkPillOverflow);
     };
-  }, [checkPillOverflow, displayCategories.length, isCartOpen, isCartPinned]);
+  }, [checkPillOverflow, displayCategories.length, isCartOpen, isCartPinned, lang]);
 
-  // Tự cuộn nút pill đang chọn vào giữa vùng nhìn
+  // Tự cuộn nút pill đang chọn vào vùng nhìn thấy đầy đủ (bao gồm Món chay, Nửa-Nửa)
   useEffect(() => {
     const prefersReducedMotion =
       typeof window !== 'undefined' &&
@@ -178,6 +206,8 @@ export default function CategoryNav({
 
     let activeIdx = 0;
     if (isHalfHalfModalOpen) {
+      activeIdx = displayCategories.length + 2;
+    } else if (activeDietParam === 'chay' && !urlSearch) {
       activeIdx = displayCategories.length + 1;
     } else if (activeCategoryParam && !urlSearch) {
       const foundIdx = displayCategories.findIndex(
@@ -187,14 +217,32 @@ export default function CategoryNav({
     }
 
     const targetEl = pillItemRefs.current[activeIdx];
-    if (targetEl && pillScrollRef.current) {
-      targetEl.scrollIntoView({
-        behavior: prefersReducedMotion ? 'auto' : 'smooth',
-        inline: 'center',
-        block: 'nearest',
-      });
+    const container = pillScrollRef.current;
+    if (targetEl && container) {
+      const targetLeft = targetEl.offsetLeft;
+      const targetRight = targetLeft + targetEl.offsetWidth;
+      const centeredLeft = Math.max(
+        0,
+        targetLeft - (container.clientWidth - targetEl.offsetWidth) / 2
+      );
+      // Nếu nằm sát cạnh phải/trái hoặc đang bị khuất thì cuộn mượt vào giữa
+      if (
+        targetLeft < container.scrollLeft + 44 ||
+        targetRight > container.scrollLeft + container.clientWidth - 44
+      ) {
+        container.scrollTo({
+          left: centeredLeft,
+          behavior: prefersReducedMotion ? 'auto' : 'smooth',
+        });
+      }
     }
-  }, [activeCategoryParam, urlSearch, isHalfHalfModalOpen, displayCategories]);
+  }, [
+    activeCategoryParam,
+    activeDietParam,
+    urlSearch,
+    isHalfHalfModalOpen,
+    displayCategories,
+  ]);
 
   // Phím tắt "/" để focus nhanh vào ô tìm kiếm trên desktop
   useEffect(() => {
@@ -449,7 +497,7 @@ export default function CategoryNav({
 
   // Điều hướng hàng pill bằng phím mũi tên Trái / Phải
   const handlePillKeyDown = (e: React.KeyboardEvent<HTMLElement>, index: number) => {
-    const totalPills = displayCategories.length + 2; // Nổi bật + categories + Nửa-Nửa
+    const totalPills = displayCategories.length + 3; // Nổi bật + categories + Món chay + Nửa-Nửa
     if (e.key === 'ArrowRight') {
       e.preventDefault();
       const nextIdx = (index + 1) % totalPills;
@@ -478,7 +526,13 @@ export default function CategoryNav({
     (debouncedQuery.length > 0 || recentSearches.length > 0 || popularItems.length > 0);
 
   // Chỉ MỘT pill active tại một thời điểm
-  const isFeaturedActive = !isHalfHalfModalOpen && !activeCategoryParam && !urlSearch;
+  const isVegetarianActive =
+    !isHalfHalfModalOpen && activeDietParam === 'chay' && !urlSearch;
+  const isFeaturedActive =
+    !isHalfHalfModalOpen &&
+    !activeCategoryParam &&
+    !activeDietParam &&
+    !urlSearch;
 
   const isPinnedDesktop = isCartPinned && isCartOpen;
 
@@ -805,34 +859,64 @@ export default function CategoryNav({
 
         {/* Hàng / Cột các nút Danh mục dạng Pill */}
         <div
-          className={`relative min-w-0 flex-1 ${
+          className={`relative min-w-0 flex-1 flex items-center ${
             isCartPinned && isCartOpen ? 'order-2 2xl:order-1' : 'order-2 xl:order-1'
           }`}
         >
-          {/* Lớp mờ chuyển sắc báo hiệu cuộn ngang bên trái/phải */}
+          {/* Nút mũi tên cuộn sang trái khi còn danh mục bên trái */}
           {canScrollPillsLeft && (
             <div
-              aria-hidden="true"
-              className={`pointer-events-none absolute left-0 top-0 bottom-0 w-7 z-10 bg-gradient-to-r ${
-                isLight ? 'from-white via-white/80 to-transparent' : 'from-[#181411] via-[#181411]/80 to-transparent'
+              className={`absolute left-0 top-0 bottom-0 z-20 flex items-center pr-5 bg-gradient-to-r ${
+                isLight
+                  ? 'from-white via-white/95 to-transparent'
+                  : 'from-[#181411] via-[#181411]/95 to-transparent'
               }`}
-            />
-          )}
-          {canScrollPillsRight && (
-            <div
-              aria-hidden="true"
-              className={`pointer-events-none absolute right-0 top-0 bottom-0 w-7 z-10 bg-gradient-to-l ${
-                isLight ? 'from-white via-white/80 to-transparent' : 'from-[#181411] via-[#181411]/80 to-transparent'
-              }`}
-            />
+            >
+              <button
+                type="button"
+                onClick={() => scrollPillsBy(-240)}
+                aria-label={isEn ? 'Scroll categories left' : 'Cuộn danh mục sang trái'}
+                className={`w-8 h-8 rounded-full border flex items-center justify-center shadow-sm transition-all cursor-pointer active:scale-95 ${
+                  isLight
+                    ? 'bg-white border-zinc-300 text-zinc-800 hover:bg-zinc-100'
+                    : 'bg-[#26201c] border-white/20 text-white hover:bg-[#352d27]'
+                }`}
+              >
+                <ChevronLeft size={16} strokeWidth={2.4} />
+              </button>
+            </div>
           )}
 
-          {/* Danh sách Pill cuộn ngang mượt */}
+          {/* Nút mũi tên cuộn sang phải khi còn danh mục bên phải */}
+          {canScrollPillsRight && (
+            <div
+              className={`absolute right-0 top-0 bottom-0 z-20 flex items-center pl-5 bg-gradient-to-l ${
+                isLight
+                  ? 'from-white via-white/95 to-transparent'
+                  : 'from-[#181411] via-[#181411]/95 to-transparent'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => scrollPillsBy(240)}
+                aria-label={isEn ? 'Scroll categories right' : 'Cuộn danh mục sang phải'}
+                className={`w-8 h-8 rounded-full border flex items-center justify-center shadow-sm transition-all cursor-pointer active:scale-95 ${
+                  isLight
+                    ? 'bg-white border-zinc-300 text-zinc-800 hover:bg-zinc-100'
+                    : 'bg-[#26201c] border-white/20 text-white hover:bg-[#352d27]'
+                }`}
+              >
+                <ChevronRight size={16} strokeWidth={2.4} />
+              </button>
+            </div>
+          )}
+
+          {/* Danh sách Pill cuộn ngang mượt (hỗ trợ nút mũi tên + lăn chuột ngang/dọc) */}
           <div
             ref={pillScrollRef}
             role="tablist"
             aria-label="Danh mục món ăn"
-            className="flex items-center gap-1.5 overflow-x-auto no-scrollbar snap-x snap-mandatory scroll-smooth motion-reduce:scroll-auto py-0.5"
+            className="w-full flex items-center gap-1.5 overflow-x-auto no-scrollbar scroll-smooth motion-reduce:scroll-auto py-0.5 px-0.5"
           >
             {/* Pill Nổi Bật */}
             <Link
@@ -885,33 +969,39 @@ export default function CategoryNav({
               );
             })}
 
+            {/* Pill Món Chay (Chức năng 3: truy vấn dishes.dish_type = 'chay') */}
+            <Link
+              ref={(el) => {
+                pillItemRefs.current[displayCategories.length + 1] = el;
+              }}
+              href="/?diet=chay"
+              role="tab"
+              aria-selected={isVegetarianActive}
+              aria-current={isVegetarianActive ? 'page' : undefined}
+              onKeyDown={(e) => handlePillKeyDown(e, displayCategories.length + 1)}
+              onClick={() => {
+                setSearchQuery('');
+                setDebouncedQuery('');
+                scrollMainToTopOrSection();
+              }}
+              className={getPillClassName(isVegetarianActive)}
+            >
+              <span>{isEn ? 'Vegetarian' : 'Món chay'}</span>
+            </Link>
+
             {/* Pill Nửa-Nửa */}
             <button
               ref={(el) => {
-                pillItemRefs.current[displayCategories.length + 1] = el;
+                pillItemRefs.current[displayCategories.length + 2] = el;
               }}
               type="button"
               role="tab"
               aria-selected={isHalfHalfModalOpen}
-              onKeyDown={(e) => handlePillKeyDown(e, displayCategories.length + 1)}
+              onKeyDown={(e) => handlePillKeyDown(e, displayCategories.length + 2)}
               onClick={() => setIsHalfHalfModalOpen(true)}
               className={getPillClassName(isHalfHalfModalOpen)}
             >
               <span>{isEn ? 'Half & Half' : 'Nửa-Nửa'}</span>
-            </button>
-
-            {/* Pill Gợi ý món thông minh */}
-            <button
-              type="button"
-              onClick={() => openQuiz('category_nav')}
-              className={`shrink-0 snap-start inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs sm:text-[13px] font-extrabold tracking-wide border transition-all duration-200 cursor-pointer active:scale-95 ${
-                isLight
-                  ? 'bg-gradient-to-r from-[#fff3d1] to-[#ffe4a3] text-[#7c2d12] border-[#e8b949] hover:from-[#ffe8ad] hover:to-[#ffd97d] shadow-2xs'
-                  : 'bg-gradient-to-r from-[#3d2514] to-[#2c1b12] text-[#f5c043] border-[#f5c043]/40 hover:border-[#f5c043]/80 shadow-xs'
-              }`}
-            >
-              <UtensilsCrossed size={14} className="shrink-0" />
-              <span>{isEn ? 'Dish Guide' : 'Tư vấn chọn món'}</span>
             </button>
           </div>
         </div>

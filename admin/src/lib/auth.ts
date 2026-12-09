@@ -1,5 +1,19 @@
-// Auth helper — JWT authentication qua backend Pizza&PastaInn
+// Auth helper — JWT authentication qua backend Pizza Genie
+import axios from "axios";
 import { api } from "./api";
+
+const ADMIN_COOKIE_NAME = "admin_token";
+
+export function setAdminTokenCookie(token: string, remember = false): void {
+  if (typeof document === "undefined") return;
+  const maxAge = remember ? "; Max-Age=604800" : "";
+  document.cookie = `${ADMIN_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; SameSite=Lax${maxAge}`;
+}
+
+export function clearAdminTokenCookie(): void {
+  if (typeof document === "undefined") return;
+  document.cookie = `${ADMIN_COOKIE_NAME}=; Path=/; Max-Age=0; SameSite=Lax`;
+}
 
 // Kiểu dữ liệu user từ backend
 export interface AdminUser {
@@ -30,9 +44,10 @@ interface MeResponse {
 export async function loginAdmin(
   email: string,
   password: string,
+  remember = false,
 ): Promise<{ user: AdminUser; token: string }> {
   const res = await api.post<LoginResponse>("/api/auth/login", {
-    email,
+    email: email.trim().toLowerCase(),
     password,
   });
 
@@ -43,24 +58,32 @@ export async function loginAdmin(
     throw new Error("Bạn không có quyền truy cập trang quản trị");
   }
 
-  // Lưu token và user vào localStorage
+  // Lưu token và user vào localStorage + đồng bộ cookie cho server proxy
   localStorage.setItem("admin_token", token);
   localStorage.setItem("admin_user", JSON.stringify(user));
+  setAdminTokenCookie(token, remember);
 
   return { user, token };
 }
 
 // Lấy thông tin user hiện tại từ backend
+// Chỉ trả null khi backend từ chối 401/403; lỗi mạng/5xx sẽ ném exception để không làm mất phiên oan
 export async function getMe(): Promise<AdminUser | null> {
   try {
     const res = await api.get<MeResponse>("/api/auth/me");
     return res.data.data;
-  } catch {
-    return null;
+  } catch (err: unknown) {
+    if (axios.isAxiosError(err)) {
+      const status = err.response?.status;
+      if (status === 401 || status === 403) {
+        return null;
+      }
+    }
+    throw err;
   }
 }
 
-// Đăng xuất — xóa token khỏi localStorage + gọi API logout
+// Đăng xuất — xóa token khỏi localStorage + cookie + gọi API logout
 export async function logoutAdmin(): Promise<void> {
   try {
     await api.post("/api/auth/logout");
@@ -69,6 +92,7 @@ export async function logoutAdmin(): Promise<void> {
   }
   localStorage.removeItem("admin_token");
   localStorage.removeItem("admin_user");
+  clearAdminTokenCookie();
 }
 
 // Kiểm tra đã đăng nhập chưa (client-side)

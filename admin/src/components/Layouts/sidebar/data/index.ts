@@ -74,7 +74,7 @@ export const NAV_DATA = [
         items: [],
       },
       {
-        title: "Ưu đãi & Tích điểm",
+        title: "Mã giảm giá",
         url: "/vouchers",
         icon: Icons.TicketIcon,
         items: [],
@@ -102,21 +102,9 @@ export const NAV_DATA = [
     label: "GỢI Ý MÓN ĂN",
     items: [
       {
-        title: "Thống kê gợi ý",
-        url: "/recommendations",
-        icon: Icons.SparklesIcon,
-        items: [],
-      },
-      {
-        title: "Kết hợp món ăn",
+        title: "Gợi ý và kết hợp món ăn",
         url: "/dish-pairings",
         icon: Icons.FourCircle,
-        items: [],
-      },
-      {
-        title: "Phân tích mua cùng",
-        url: "/basket-analysis",
-        icon: Icons.PieChart,
         items: [],
       },
     ],

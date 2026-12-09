@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import dynamic from 'next/dynamic';
 import Image from 'next/image';
 import { formatPrice } from '@/lib/utils';
 import { shouldBypassNextImageOptimization } from '@/lib/image';
@@ -12,12 +13,19 @@ import {
   Minus,
   Plus,
   Utensils,
+  Layers,
+  ChefHat,
+  ChevronRight,
 } from 'lucide-react';
 import { useCartStore, CartItem } from '@/store/cartStore';
 import { useRecommendationStore } from '@/store/recommendationStore';
 import { useUI } from '@/components/UIProvider';
 import { API_BASE, BACKEND_URL } from '@/lib/config';
 import HalfHalfModal from './HalfHalfModal';
+
+const SuitableDishWizardModal = dynamic(() => import('./SuitableDishWizardModal'), {
+  ssr: false,
+});
 
 interface ProductPriceItem {
   dish_price_id?: string;
@@ -55,6 +63,10 @@ interface RecommendedDish {
   dish_price_id?: string | null;
   prices?: ProductPriceItem[];
   similarity_score?: number;
+  similarity_percent?: number;
+  same_category?: boolean;
+  shared_ingredients_vi?: string[];
+  shared_ingredients_en?: string[];
   confidence?: number;
   match_reasons?: string[];
   reason?: string;
@@ -82,6 +94,7 @@ interface ProductModalProps {
   };
   categoryName?: string;
   editCartItem?: CartItem | null;
+  hideSuitableButton?: boolean;
 }
 
 const FALLBACK_IMAGE =
@@ -99,6 +112,7 @@ export default function ProductModal({
   product,
   categoryName,
   editCartItem,
+  hideSuitableButton = false,
 }: ProductModalProps) {
   const { addToCart, removeFromCart } = useCartStore();
   const addRecentViewedDish = useRecommendationStore((s) => s.addRecentViewedDish);
@@ -108,10 +122,8 @@ export default function ProductModal({
 
   const [activeProduct, setActiveProduct] = useState(product);
   const [activeCategoryName, setActiveCategoryName] = useState(categoryName);
-  const [similarDishes, setSimilarDishes] = useState<RecommendedDish[]>([]);
-  const latestSimilarFor = useRef<number | null>(null);
   const [pairingDishes, setPairingDishes] = useState<RecommendedDish[]>([]);
-  const [vegetarianDishes, setVegetarianDishes] = useState<RecommendedDish[]>([]);
+  const [similarDishes, setSimilarDishes] = useState<RecommendedDish[]>([]);
   const [addedPairingIds, setAddedPairingIds] = useState<Record<number, boolean>>({});
 
   const [sizes, setSizes] = useState<SizeOption[]>([]);
@@ -123,160 +135,170 @@ export default function ProductModal({
   const [selectedToppings, setSelectedToppings] = useState<ToppingOption[]>([]);
   const [note, setNote] = useState('');
   const [quantity, setQuantity] = useState(1);
+  const [isSuitableOpen, setIsSuitableOpen] = useState(false);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const prevOpenRef = useRef(false);
+  const prevPropIdRef = useRef(product.id);
 
+  // Chỉ đồng bộ activeProduct từ prop khi modal vừa được mở hoặc prop product.id thay đổi thực sự.
+  // Tránh trường hợp component cha re-render (vd: ReorderFavorites khi recentViewedDishes đổi)
+  // tạo object `product` mới và ghi đè lại món người dùng vừa bấm "Xem món".
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setActiveProduct(product);
-    setActiveCategoryName(categoryName);
-  }, [product, categoryName]);
+    const justOpened = isOpen && !prevOpenRef.current;
+    const propDishChanged = product.id !== prevPropIdRef.current;
+    if (justOpened || propDishChanged) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setActiveProduct(product);
+      setActiveCategoryName(categoryName);
+    }
+    if (!isOpen) {
+      setIsSuitableOpen(false);
+    }
+    prevOpenRef.current = isOpen;
+    prevPropIdRef.current = product.id;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, product.id, categoryName]);
 
   // Đóng bằng phím Escape
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !isSuitableOpen) {
         onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, isSuitableOpen, onClose]);
 
-  const fetchSimilarDishes = async (dishId: number) => {
-    latestSimilarFor.current = dishId;
-    try {
-      const res = await fetch(`${API_BASE}/recommendations/similar/${dishId}?limit=3`);
-      if (!res.ok) return;
-      const json = await res.json();
-      if (latestSimilarFor.current !== dishId) return;
-      if (json.success && json.data) {
-        setSimilarDishes(json.data as RecommendedDish[]);
-      }
-    } catch (e) {
-      console.error('Error fetching similar dishes:', e);
-    }
-  };
-
-  const fetchPairingDishes = async (dishId: number) => {
-    try {
-      const [pairRes, togetherRes] = await Promise.allSettled([
-        fetch(`${API_BASE}/recommendations/pairings/${dishId}`),
-        fetch(`${API_BASE}/recommendations/together?dish_ids=${dishId}`),
-      ]);
-
-      const merged: RecommendedDish[] = [];
-      const seen = new Set<number>([dishId]);
-
-      if (pairRes.status === 'fulfilled' && pairRes.value.ok) {
-        const pairJson = await pairRes.value.json();
-        if (pairJson?.success && Array.isArray(pairJson.data)) {
-          for (const p of pairJson.data as RecommendedDish[]) {
-            if (!p?.dish_id || seen.has(p.dish_id) || p.dish_name?.toLowerCase().includes('half')) continue;
-            seen.add(p.dish_id);
-            merged.push(p);
-          }
-        }
-      }
-
-      if (togetherRes.status === 'fulfilled' && togetherRes.value.ok) {
-        const togetherJson = await togetherRes.value.json();
-        if (togetherJson?.success && Array.isArray(togetherJson.data)) {
-          for (const a of togetherJson.data as RecommendedDish[]) {
-            if (!a?.dish_id || seen.has(a.dish_id) || a.dish_name?.toLowerCase().includes('half')) continue;
-            seen.add(a.dish_id);
-            merged.push({
-              ...a,
-              reason: isEn ? 'Often ordered with this dish' : 'Thường được gọi kèm món này',
-            });
-          }
-        }
-      }
-
-      setPairingDishes(merged.slice(0, 3));
-    } catch (e) {
-      console.error('Error fetching pairing dishes:', e);
-    }
-  };
-
-  const fetchVegetarianDishes = async (dishId: number) => {
-    try {
-      const res = await fetch(`${API_BASE}/recommendations/vegetarian-similar/${dishId}?limit=3`);
-      if (!res.ok) return;
-      const json = await res.json();
-      if (json.success && json.data) {
-        setVegetarianDishes(json.data as RecommendedDish[]);
-      }
-    } catch (e) {
-      console.error('Error fetching vegetarian dishes:', e);
-    }
-  };
-
-  const fetchData = async (prod = activeProduct) => {
-    try {
-      const [sizesRes, crustsRes] = await Promise.all([
-        fetch(`${API_BASE}/menu/sizes`),
-        fetch(`${API_BASE}/menu/crusts`),
-      ]);
-      const sizesData = await sizesRes.json();
-      const crustsData = await crustsRes.json();
-
-      if (sizesData.success) {
-        const availableSizeIds = new Set(
-          prod.prices?.map((p) => p.size_id).filter((id) => id !== null && id !== undefined)
-        );
-        const availableSizeNames = new Set(
-          prod.prices
-            ?.map((p) => p.size_name)
-            .filter((n): n is string => !!n && n !== 'Standard')
-        );
-        const availableSizes = (sizesData.data as SizeOption[]).filter(
-          (s) =>
-            availableSizeIds.has(s.size_id) ||
-            (availableSizeIds.size === 0 && availableSizeNames.has(s.size_name))
-        );
-        setSizes(availableSizes);
-        if (editCartItem && editCartItem.options?.size) {
-          const match = availableSizes.find((s) => s.size_name === editCartItem.options?.size);
-          setSelectedSize(match || availableSizes[0] || null);
-        } else if (availableSizes.length > 0) {
-          setSelectedSize(availableSizes[0]);
-        } else {
-          setSelectedSize(null);
-        }
-      }
-      if (crustsData.success) {
-        const availableCrustIds = new Set(
-          prod.prices?.map((p) => p.crust_id).filter((id) => id !== null && id !== undefined)
-        );
-        const availableCrustNames = new Set(
-          prod.prices
-            ?.map((p) => p.crust_name)
-            .filter((n): n is string => !!n && n !== 'None')
-        );
-        const availableCrusts = (crustsData.data as CrustOption[]).filter(
-          (c) =>
-            availableCrustIds.has(c.crust_id) ||
-            (availableCrustIds.size === 0 && availableCrustNames.has(c.crust_name))
-        );
-        setCrusts(availableCrusts);
-        if (editCartItem && editCartItem.options?.crust) {
-          const match = availableCrusts.find((c) => c.crust_name === editCartItem.options?.crust);
-          setSelectedCrust(match || availableCrusts[0] || null);
-        } else if (availableCrusts.length > 0) {
-          setSelectedCrust(availableCrusts[0]);
-        } else {
-          setSelectedCrust(null);
-        }
-      }
-    } catch (error) {
-      console.error('Error fetching options:', error);
-    }
-  };
+  const isEditingOriginalCartItem = Boolean(editCartItem && activeProduct.id === product.id);
 
   useEffect(() => {
+    let cancelled = false;
     const mainContainer = document.getElementById('main-scroll-container');
+
+    const loadDishData = async (prod: typeof activeProduct) => {
+      try {
+        let pricesToUse = prod.prices || [];
+        // Nếu món được chuyển từ danh sách gợi ý nhưng thiếu mảng giá, tải đầy đủ từ API
+        if (pricesToUse.length === 0) {
+          try {
+            const pricesRes = await fetch(`${API_BASE}/menu/dishes/${prod.id}/prices`);
+            if (pricesRes.ok) {
+              const pricesJson = await pricesRes.json();
+              const fetchedPrices = pricesJson?.data;
+              if (!cancelled && Array.isArray(fetchedPrices) && fetchedPrices.length > 0) {
+                pricesToUse = fetchedPrices;
+                setActiveProduct((prev) =>
+                  prev.id === prod.id ? { ...prev, prices: fetchedPrices } : prev
+                );
+              }
+            }
+          } catch {
+            // Giữ fallback basePrice
+          }
+        }
+
+        const [sizesRes, crustsRes] = await Promise.all([
+          fetch(`${API_BASE}/menu/sizes`),
+          fetch(`${API_BASE}/menu/crusts`),
+        ]);
+        const sizesData = await sizesRes.json();
+        const crustsData = await crustsRes.json();
+        if (cancelled) return;
+
+        if (sizesData.success) {
+          const availableSizeIds = new Set(
+            pricesToUse.map((p) => p.size_id).filter((id) => id !== null && id !== undefined)
+          );
+          const availableSizeNames = new Set(
+            pricesToUse
+              .map((p) => p.size_name)
+              .filter((n): n is string => !!n && n !== 'Standard')
+          );
+          const availableSizes = (sizesData.data as SizeOption[]).filter(
+            (s) =>
+              availableSizeIds.has(s.size_id) ||
+              (availableSizeIds.size === 0 && availableSizeNames.has(s.size_name))
+          );
+          setSizes(availableSizes);
+          if (isEditingOriginalCartItem && editCartItem?.options?.size) {
+            const match = availableSizes.find((s) => s.size_name === editCartItem.options?.size);
+            setSelectedSize(match || availableSizes[0] || null);
+          } else if (availableSizes.length > 0) {
+            setSelectedSize(availableSizes[0]);
+          } else {
+            setSelectedSize(null);
+          }
+        }
+        if (crustsData.success) {
+          const availableCrustIds = new Set(
+            pricesToUse.map((p) => p.crust_id).filter((id) => id !== null && id !== undefined)
+          );
+          const availableCrustNames = new Set(
+            pricesToUse
+              .map((p) => p.crust_name)
+              .filter((n): n is string => !!n && n !== 'None')
+          );
+          const availableCrusts = (crustsData.data as CrustOption[]).filter(
+            (c) =>
+              availableCrustIds.has(c.crust_id) ||
+              (availableCrustIds.size === 0 && availableCrustNames.has(c.crust_name))
+          );
+          setCrusts(availableCrusts);
+          if (isEditingOriginalCartItem && editCartItem?.options?.crust) {
+            const match = availableCrusts.find((c) => c.crust_name === editCartItem.options?.crust);
+            setSelectedCrust(match || availableCrusts[0] || null);
+          } else if (availableCrusts.length > 0) {
+            setSelectedCrust(availableCrusts[0]);
+          } else {
+            setSelectedCrust(null);
+          }
+        }
+      } catch (error) {
+        console.error('Error fetching options:', error);
+      }
+    };
+
+    const loadPairings = async (dishId: number) => {
+      try {
+        const res = await fetch(`${API_BASE}/recommendations/pairings/${dishId}?limit=4`);
+        if (!res.ok || cancelled) return;
+        const json = await res.json();
+        if (cancelled) return;
+        if (json?.success && Array.isArray(json.data)) {
+          const filtered = (json.data as RecommendedDish[]).filter(
+            (p) => p?.dish_id && p.dish_id !== dishId && !p.dish_name?.toLowerCase().includes('half')
+          );
+          setPairingDishes(filtered.slice(0, 4));
+        } else {
+          setPairingDishes([]);
+        }
+      } catch (e) {
+        console.error('Error fetching pairing dishes:', e);
+      }
+    };
+
+    const loadSimilar = async (dishId: number) => {
+      try {
+        const res = await fetch(`${API_BASE}/recommendations/similar/${dishId}?limit=4`);
+        if (!res.ok || cancelled) return;
+        const json = await res.json();
+        if (cancelled) return;
+        if (json?.success && Array.isArray(json.data)) {
+          const filtered = (json.data as RecommendedDish[]).filter(
+            (p) => p?.dish_id && p.dish_id !== dishId && !p.dish_name?.toLowerCase().includes('half')
+          );
+          setSimilarDishes(filtered.slice(0, 4));
+        } else {
+          setSimilarDishes([]);
+        }
+      } catch (e) {
+        console.error('Error fetching similar dishes:', e);
+      }
+    };
+
     if (isOpen) {
       if (mainContainer) mainContainer.style.overflow = 'hidden';
       addRecentViewedDish({
@@ -285,17 +307,11 @@ export default function ProductModal({
         category: activeCategoryName,
       });
       // eslint-disable-next-line react-hooks/set-state-in-effect
-      fetchData(activeProduct);
-      fetchSimilarDishes(activeProduct.id);
-      fetchPairingDishes(activeProduct.id);
-      const isDrinkCat = activeCategoryName?.toLowerCase().includes('drink');
-      if (activeProduct.dish_type !== 'chay' && !isDrinkCat) {
-        fetchVegetarianDishes(activeProduct.id);
-      } else {
-        setVegetarianDishes([]);
-      }
+      loadDishData(activeProduct);
+      loadPairings(activeProduct.id);
+      loadSimilar(activeProduct.id);
       setAddedPairingIds({});
-      if (editCartItem) {
+      if (isEditingOriginalCartItem && editCartItem) {
         setQuantity(editCartItem.quantity);
         setNote(editCartItem.options?.notes || '');
       } else {
@@ -306,12 +322,12 @@ export default function ProductModal({
       scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
     } else {
       if (mainContainer) mainContainer.style.overflow = '';
-      setSimilarDishes([]);
       setPairingDishes([]);
-      setVegetarianDishes([]);
+      setSimilarDishes([]);
     }
 
     return () => {
+      cancelled = true;
       if (mainContainer) mainContainer.style.overflow = '';
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -360,12 +376,15 @@ export default function ProductModal({
       imageUrl: resolveDishImage(item.image),
       dish_type: item.dish_type || 'man',
     });
-    if (item.category) {
-      setActiveCategoryName(item.category);
-    }
+    setActiveCategoryName(item.category || '');
+    setSizes([]);
+    setCrusts([]);
+    setSelectedSize(null);
+    setSelectedCrust(null);
     setSelectedToppings([]);
     setNote('');
     setQuantity(1);
+    scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const toppingType =
@@ -390,7 +409,7 @@ export default function ProductModal({
           (a, b) => a.topping_id - b.topping_id
         );
         setToppings(sortedToppings);
-        if (editCartItem && editCartItem.options?.toppings) {
+        if (isEditingOriginalCartItem && editCartItem?.options?.toppings) {
           const matchedToppings = sortedToppings.filter((t) =>
             editCartItem.options?.toppings?.some((et) => et.topping_id === t.topping_id)
           );
@@ -419,7 +438,8 @@ export default function ProductModal({
 
   if (
     isOpen &&
-    (product?.name?.toLowerCase().includes('half') || editCartItem?.type === 'half_half')
+    (activeProduct?.name?.toLowerCase().includes('half') ||
+      (isEditingOriginalCartItem && editCartItem?.type === 'half_half'))
   ) {
     return <HalfHalfModal isOpen={isOpen} onClose={onClose} editCartItem={editCartItem} />;
   }
@@ -468,7 +488,7 @@ export default function ProductModal({
   const handleAddToCart = async () => {
     const dish_price_id = exactDishPriceObj?.dish_price_id || `${activeProduct.id}_default`;
 
-    if (editCartItem) {
+    if (isEditingOriginalCartItem && editCartItem) {
       await removeFromCart(editCartItem.id);
     }
 
@@ -496,39 +516,40 @@ export default function ProductModal({
   };
 
   return createPortal(
-    <div
-      data-modal-portal="true"
-      onClick={(e) => {
-        e.stopPropagation();
-        if (e.target === e.currentTarget) onClose();
-      }}
-      className="fixed inset-0 z-[1200] flex items-center justify-center p-2.5 sm:p-4 bg-black/70 backdrop-blur-md animate-in fade-in duration-200"
-    >
+    <>
+      <div
+        data-modal-portal="true"
+        onClick={(e) => {
+          e.stopPropagation();
+          if (e.target === e.currentTarget) onClose();
+        }}
+        className="fixed inset-0 z-[1200] flex items-center justify-center p-2.5 sm:p-4 bg-black/70 backdrop-blur-md animate-in fade-in duration-200"
+      >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="product-modal-title"
         onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-[520px] md:max-w-[840px] lg:max-w-[900px] max-h-[86dvh] md:h-[min(560px,82dvh)] lg:h-[min(600px,82dvh)] rounded-2xl overflow-hidden flex flex-col md:flex-row shadow-[0_24px_60px_rgba(0,0,0,0.65)] relative transition-colors ${
+        className={`w-full max-w-[560px] md:max-w-[940px] lg:max-w-[1040px] max-h-[88dvh] md:h-[min(580px,84dvh)] lg:h-[min(600px,84dvh)] rounded-2xl overflow-hidden flex flex-col md:flex-row shadow-[0_24px_60px_rgba(0,0,0,0.65)] relative transition-colors ${
           isLight
             ? 'bg-[#fbf8f2] text-[#1c1208] border border-[#dfd3bf]'
             : 'bg-[#9f280a] text-white'
         }`}
       >
         {/* Cột trái: Hình ảnh món ăn */}
-        <div className="w-full md:w-[42%] lg:w-[44%] relative h-[155px] sm:h-[185px] md:h-full shrink-0 overflow-hidden">
+        <div className="w-full md:w-[50%] lg:w-[52%] relative h-[210px] sm:h-[240px] md:h-full shrink-0 overflow-hidden">
           <Image
             src={productImageSrc}
             alt={activeProduct.name}
             fill
-            sizes="(max-width: 768px) 100vw, 44vw"
+            sizes="(max-width: 768px) 100vw, 52vw"
             unoptimized={shouldBypassNextImageOptimization(productImageSrc)}
             className="object-cover"
           />
         </div>
 
         {/* Cột phải: Header cố định + Nội dung cuộn + Footer cố định */}
-        <div className="w-full md:w-[58%] lg:w-[56%] flex-1 md:h-full flex flex-col min-h-0 overflow-hidden relative bg-transparent">
+        <div className="w-full md:w-[50%] lg:w-[48%] flex-1 md:h-full flex flex-col min-h-0 overflow-hidden relative bg-transparent">
           {/* 1. Header cố định (Nút X không bao giờ đè lên nội dung khi cuộn) */}
           <div
             className={`px-4 sm:px-6 pt-4 pb-2.5 border-b flex items-start justify-between gap-3 shrink-0 ${
@@ -545,14 +566,14 @@ export default function ProductModal({
                 </h2>
                 {activeProduct.dish_type && (
                   <span
-                    className={`text-xs px-2.5 py-0.5 rounded-full font-semibold border ${
+                    className={`text-[11px] px-2 py-0.5 rounded-sm font-semibold uppercase tracking-wider border bg-transparent ${
                       activeProduct.dish_type === 'chay'
                         ? isLight
-                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                          : 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40'
+                          ? 'text-[#235328] border-[#235328]/40'
+                          : 'text-white/90 border-white/35'
                         : isLight
-                          ? 'bg-amber-100 text-amber-900 border-amber-300'
-                          : 'bg-amber-500/20 text-amber-100 border-amber-400/40'
+                          ? 'text-[#6e6254] border-[#cfc3b0]'
+                          : 'text-white/75 border-white/25'
                     }`}
                   >
                     {activeProduct.dish_type === 'chay'
@@ -766,7 +787,7 @@ export default function ProductModal({
               </div>
             )}
 
-            {/* Món dùng kèm hợp vị (Chọn kèm 1 chạm) */}
+            {/* Chức năng 4: Gợi ý món ăn kết hợp (Chỉ hiển thị món đã được Quản lý xác nhận) */}
             {pairingDishes.length > 0 && (
               <div
                 className={`rounded-2xl border p-3.5 ${
@@ -781,7 +802,7 @@ export default function ProductModal({
                     className={isLight ? 'text-[#a82e10]' : 'text-white/80'}
                   />
                   <h3 className="font-bold text-xs sm:text-sm uppercase tracking-wider">
-                    {isEn ? 'Recommended Sides' : 'Món dùng kèm hợp vị'}
+                    {isEn ? 'Recommended Pairings' : 'Gợi ý món ăn kết hợp'}
                   </h3>
                 </div>
 
@@ -859,6 +880,119 @@ export default function ProductModal({
               </div>
             )}
 
+            {/* Chức năng 1: Gợi ý món ăn tương tự (Dựa vào danh mục và thành phần nguyên liệu dishes.ingredient) */}
+            {similarDishes.length > 0 && (
+              <div
+                className={`rounded-2xl border p-3.5 ${
+                  isLight
+                    ? 'bg-white border-[#e2d7c5]'
+                    : 'bg-black/20 border-white/15'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 mb-2.5">
+                  <div className="flex items-center gap-1.5">
+                    <Layers
+                      size={14}
+                      className={isLight ? 'text-[#235328]' : 'text-[#f5c043]'}
+                    />
+                    <h3 className="font-bold text-xs sm:text-sm uppercase tracking-wider">
+                      {isEn ? 'Similar Dishes' : 'Gợi ý món ăn tương tự'}
+                    </h3>
+                  </div>
+                  <span
+                    className={`text-[10.5px] font-semibold ${
+                      isLight ? 'text-stone-500' : 'text-white/60'
+                    }`}
+                  >
+                    {isEn ? 'By ingredients & category' : 'Tương đồng nguyên liệu'}
+                  </span>
+                </div>
+
+                <div className="flex flex-col gap-2">
+                  {similarDishes.map((item) => {
+                    const displayPrice = getMinItemPrice(item);
+                    const sharedList = isEn
+                      ? item.shared_ingredients_en
+                      : item.shared_ingredients_vi;
+                    return (
+                      <div
+                        key={`similar-${item.dish_id}`}
+                        onClick={() => handleSwitchProduct(item)}
+                        className={`p-2 rounded-xl border flex items-center gap-2.5 transition-colors cursor-pointer group ${
+                          isLight
+                            ? 'bg-[#faf7f2] hover:bg-[#f3ede2] border-[#e6dccb]'
+                            : 'bg-black/25 hover:bg-black/35 border-white/10'
+                        }`}
+                      >
+                        <div className="w-12 h-12 relative rounded-lg overflow-hidden shrink-0 border border-white/10">
+                          <Image
+                            src={resolveDishImage(item.image)}
+                            alt={item.dish_name}
+                            fill
+                            sizes="48px"
+                            className="object-cover"
+                            unoptimized={shouldBypassNextImageOptimization(item.image || '')}
+                          />
+                        </div>
+
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <p className="text-xs font-bold leading-snug truncate">
+                              {td(item.dish_name)}
+                            </p>
+                            {typeof item.similarity_percent === 'number' && (
+                              <span
+                                className={`shrink-0 text-[11px] font-semibold ${
+                                  isLight ? 'text-[#6e6254]' : 'text-white/65'
+                                }`}
+                              >
+                                ·{' '}
+                                {isEn
+                                  ? `${item.similarity_percent}% match`
+                                  : `Tương đồng ${item.similarity_percent}%`}
+                              </span>
+                            )}
+                          </div>
+                          {sharedList && sharedList.length > 0 && (
+                            <p
+                              className={`text-[11px] truncate mt-0.5 ${
+                                isLight ? 'text-stone-500' : 'text-white/65'
+                              }`}
+                            >
+                              {isEn ? 'Shared: ' : 'Cùng có: '}
+                              {sharedList.slice(0, 3).join(', ')}
+                            </p>
+                          )}
+                          <p
+                            className={`text-xs font-extrabold mt-0.5 ${
+                              isLight ? 'text-[#a82e10]' : 'text-[#f5c043]'
+                            }`}
+                          >
+                            {formatPrice(displayPrice)}
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleSwitchProduct(item);
+                          }}
+                          className={`shrink-0 text-[11px] font-bold px-2.5 py-1.5 rounded-lg border transition-colors cursor-pointer ${
+                            isLight
+                              ? 'bg-white border-[#d6c8b2] text-[#235328] hover:bg-[#235328] hover:text-white hover:border-[#235328] group-hover:bg-[#235328] group-hover:text-white group-hover:border-[#235328]'
+                              : 'bg-white/10 border-white/20 text-white hover:bg-[#f5c043] hover:text-zinc-950 hover:border-[#f5c043] group-hover:bg-[#f5c043] group-hover:text-zinc-950 group-hover:border-[#f5c043]'
+                          }`}
+                        >
+                          {isEn ? 'View' : 'Xem món'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Ghi chú món ăn */}
             <div>
               <label
@@ -887,183 +1021,141 @@ export default function ProductModal({
               />
             </div>
 
-            {/* Món ngon tương đồng hương vị */}
-            {similarDishes.length > 0 && (
-              <div className="pt-2">
-                <h3
-                  className={`font-bold text-sm uppercase tracking-wider mb-3 border-b pb-1.5 ${
-                    isLight ? 'border-[#e6dccb]' : 'border-white/20'
-                  }`}
-                >
-                  {isEn ? 'Similar Dishes You May Like' : 'Món cùng hương vị'}
-                </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  {similarDishes.map((item) => (
-                    <button
-                      key={item.dish_id}
-                      type="button"
-                      onClick={() => {
-                        handleSwitchProduct(item);
-                      }}
-                      className={`p-2 rounded-xl border text-left cursor-pointer transition-transform hover:-translate-y-0.5 flex sm:flex-col gap-2.5 group ${
-                        isLight
-                          ? 'bg-white hover:bg-[#faf7f2] border-[#e2d7c5]'
-                          : 'bg-black/20 hover:bg-black/30 border-white/12'
+            {/* Nút Gợi ý món ăn phù hợp (đặt ở dưới cùng vùng tùy chọn, mở khảo sát 6 bước) */}
+            {!hideSuitableButton && !editCartItem && (
+              <button
+                type="button"
+                onClick={() => setIsSuitableOpen(true)}
+                className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl border text-left transition-all cursor-pointer active:scale-[0.99] group ${
+                  isLight
+                    ? 'bg-white hover:bg-[#f5efe4] border-[#dfd3bf] text-[#1c1208]'
+                    : 'bg-black/25 hover:bg-black/35 border-white/20 text-white'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-8 h-8 rounded-full bg-[#007a3f] border border-[#004d27] flex items-center justify-center text-white shrink-0 shadow-xs">
+                    <ChefHat size={16} strokeWidth={2.2} />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-xs sm:text-[13px] font-extrabold leading-tight truncate">
+                      {isEn ? 'Find Suitable Dish' : 'Gợi ý món ăn phù hợp'}
+                    </p>
+                    <p
+                      className={`text-[11px] leading-snug truncate mt-0.5 ${
+                        isLight ? 'text-[#6e6254]' : 'text-white/75'
                       }`}
                     >
-                      <div className="w-16 h-16 sm:w-full sm:h-20 relative rounded-lg overflow-hidden shrink-0">
-                        <Image
-                          src={resolveDishImage(item.image)}
-                          alt={item.dish_name}
-                          fill
-                          sizes="(max-width: 640px) 64px, 140px"
-                          className="object-cover"
-                          unoptimized={shouldBypassNextImageOptimization(item.image || '')}
-                        />
-                      </div>
-                      <div className="flex-1 min-w-0 flex flex-col justify-between w-full">
-                        <div>
-                          <p className="text-xs font-bold leading-snug line-clamp-2">
-                            {td(item.dish_name)}
-                          </p>
-                          <p
-                            className={`text-xs font-extrabold mt-0.5 ${
-                              isLight ? 'text-[#a82e10]' : 'text-[#f5c043]'
-                            }`}
-                          >
-                            {formatPrice(getMinItemPrice(item))}
-                          </p>
-                        </div>
-                        {item.ingredient ? (
-                          <p
-                            className={`mt-1 text-[10.5px] line-clamp-1 ${
-                              isLight ? 'text-stone-500' : 'text-white/65'
-                            }`}
-                            title={ti(item.ingredient)}
-                          >
-                            {ti(item.ingredient)}
-                          </p>
-                        ) : null}
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Gợi ý món chay thanh đạm (chỉ hiển thị cho món mặn và loại trừ món đã có ở mục trên) */}
-            {(() => {
-              const similarIdSet = new Set(similarDishes.map((s) => s.dish_id));
-              const uniqueVegDishes =
-                activeProduct.dish_type === 'chay'
-                  ? []
-                  : vegetarianDishes.filter((v) => !similarIdSet.has(v.dish_id));
-              if (uniqueVegDishes.length === 0) return null;
-              return (
-                <div className="pt-2">
-                  <h3
-                    className={`font-bold text-sm uppercase tracking-wider mb-3 border-b pb-1.5 ${
-                      isLight ? 'border-[#e6dccb]' : 'border-white/20'
-                    }`}
-                  >
-                    {isEn ? 'Vegetarian Alternatives' : 'Lựa chọn món chay thanh đạm'}
-                  </h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                    {uniqueVegDishes.map((item) => (
-                    <button
-                      key={item.dish_id}
-                      type="button"
-                      onClick={() => handleSwitchProduct(item)}
-                      className={`p-2 rounded-xl border text-left cursor-pointer transition-transform hover:-translate-y-0.5 flex sm:flex-col gap-2.5 group ${
-                        isLight
-                          ? 'bg-white hover:bg-[#faf7f2] border-[#e2d7c5]'
-                          : 'bg-black/20 hover:bg-black/30 border-white/12'
-                      }`}
-                    >
-                      <div className="w-16 h-16 sm:w-full sm:h-20 relative rounded-lg overflow-hidden shrink-0">
-                        <Image
-                          src={resolveDishImage(item.image)}
-                          alt={item.dish_name}
-                          fill
-                          sizes="(max-width: 640px) 64px, 140px"
-                          className="object-cover"
-                          unoptimized={shouldBypassNextImageOptimization(item.image || '')}
-                        />
-                        <span className="absolute top-1.5 left-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-black/70 text-white">
-                          {isEn ? 'Veg' : 'Chay'}
-                        </span>
-                      </div>
-                      <div className="flex-1 min-w-0 flex flex-col justify-between w-full">
-                        <p className="text-xs font-bold leading-snug line-clamp-2">
-                          {td(item.dish_name)}
-                        </p>
-                        <p
-                          className={`text-xs font-extrabold mt-0.5 ${
-                            isLight ? 'text-[#a82e10]' : 'text-[#f5c043]'
-                          }`}
-                        >
-                          {formatPrice(getMinItemPrice(item))}
-                        </p>
-                      </div>
-                    </button>
-                  ))}
+                      {isEn
+                        ? '6-step survey for taste & allergy preferences'
+                        : 'Khảo sát 6 bước chọn món hợp khẩu vị'}
+                    </p>
                   </div>
                 </div>
-              );
-            })()}
+                <ChevronRight
+                  size={16}
+                  className={`shrink-0 transition-transform group-hover:translate-x-0.5 ${
+                    isLight ? 'text-[#007a3f]' : 'text-[#f5c043]'
+                  }`}
+                />
+              </button>
+            )}
           </div>
 
-          {/* 3. Footer cố định ở đáy: Số lượng + Nút Thêm vào giỏ trên cùng 1 hàng */}
+          {/* 3. Footer cố định ở đáy: Tổng tiền tách riêng rõ ràng, Số lượng + nút Thêm vào giỏ vừa khít */}
           <div
-            className={`px-5 sm:px-6 py-3.5 border-t flex items-center gap-3 shrink-0 ${
+            className={`px-4 sm:px-6 py-3 border-t space-y-2.5 shrink-0 ${
               isLight ? 'border-[#e6dccb]' : 'border-white/20'
             }`}
           >
-            {/* Bộ tăng giảm số lượng */}
-            <div className="flex items-center justify-between rounded-xl font-bold h-11 px-1.5 bg-white text-zinc-900 shadow-sm shrink-0">
-              <button
-                type="button"
-                onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-                aria-label="Giảm số lượng"
-                className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-stone-100 transition-colors cursor-pointer"
+            <div className="flex items-baseline justify-between gap-2">
+              <span
+                className={`text-[11px] font-bold uppercase tracking-wider ${
+                  isLight ? 'text-[#6e6254]' : 'text-white/75'
+                }`}
               >
-                <Minus size={15} strokeWidth={2.5} />
-              </button>
-              <span className="w-8 text-center text-base font-extrabold select-none">
-                {quantity}
+                {isEn ? 'Total' : 'Tổng cộng'}
               </span>
-              <button
-                type="button"
-                onClick={() => setQuantity((q) => q + 1)}
-                aria-label="Tăng số lượng"
-                className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-stone-100 transition-colors cursor-pointer"
+              <span
+                className={`text-lg sm:text-xl font-black tracking-tight whitespace-nowrap ${
+                  isLight ? 'text-[#a82e10]' : 'text-[#f5c043]'
+                }`}
               >
-                <Plus size={15} strokeWidth={2.5} />
-              </button>
+                {formatPrice(totalPrice)}
+              </span>
             </div>
 
-            {/* Nút Thêm vào giỏ */}
-            <button
-              type="button"
-              onClick={handleAddToCart}
-              className="flex-1 min-w-0 h-11 bg-[#f0c14b] hover:bg-[#e2b036] active:scale-[0.99] text-zinc-950 font-extrabold px-3 sm:px-5 rounded-xl transition-all shadow-md flex items-center justify-center gap-2 text-xs sm:text-[15px] cursor-pointer"
-            >
-              <ShoppingCart size={18} strokeWidth={2.4} className="shrink-0" />
-              <span className="truncate">
-                {editCartItem
-                  ? isEn
-                    ? 'Update Cart'
-                    : 'Cập nhật giỏ hàng'
-                  : isEn
-                    ? 'Add to Cart'
-                    : 'Thêm vào giỏ'}{' '}
-                • {formatPrice(totalPrice)}
-              </span>
-            </button>
+            <div className="flex items-center gap-2.5">
+              {/* Bộ tăng giảm số lượng */}
+              <div
+                className={`flex items-center justify-between rounded-xl font-bold h-11 px-1 bg-white text-zinc-900 shadow-sm shrink-0 border ${
+                  isLight ? 'border-[#e2d7c5]' : 'border-transparent'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                  aria-label="Giảm số lượng"
+                  className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-stone-100 transition-colors cursor-pointer"
+                >
+                  <Minus size={15} strokeWidth={2.5} />
+                </button>
+                <span className="w-7 text-center text-base font-extrabold select-none">
+                  {quantity}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setQuantity((q) => q + 1)}
+                  aria-label="Tăng số lượng"
+                  className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-stone-100 transition-colors cursor-pointer"
+                >
+                  <Plus size={15} strokeWidth={2.5} />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleAddToCart}
+                className="flex-1 min-w-0 h-11 bg-[#f0c14b] hover:bg-[#e2b036] active:scale-[0.99] text-zinc-950 font-extrabold px-4 rounded-xl transition-all shadow-md flex items-center justify-center gap-2 text-sm sm:text-[15px] cursor-pointer whitespace-nowrap"
+              >
+                <ShoppingCart size={17} strokeWidth={2.4} className="shrink-0" />
+                <span className="truncate">
+                  {editCartItem
+                    ? isEn
+                      ? 'Update Cart'
+                      : 'Cập nhật giỏ'
+                    : isEn
+                      ? 'Add to Cart'
+                      : 'Thêm vào giỏ'}
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
-    </div>,
+      </div>
+
+      {isSuitableOpen && (
+        <SuitableDishWizardModal
+          isOpen={isSuitableOpen}
+          onClose={() => setIsSuitableOpen(false)}
+          zIndexClass="z-[1250]"
+          onSelectDish={(item) => {
+            handleSwitchProduct({
+              dish_id: item.id,
+              dish_name: item.name,
+              category: item.category_name,
+              ingredient: item.ingredient,
+              image: item.image,
+              dish_type: item.dish_type,
+              price: item.price,
+              dish_price_id: item.dish_price_id,
+              prices: item.prices,
+            });
+            setIsSuitableOpen(false);
+          }}
+        />
+      )}
+    </>,
     document.body
   );
 }

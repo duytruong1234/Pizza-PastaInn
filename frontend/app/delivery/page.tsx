@@ -7,6 +7,7 @@ import { useUI } from '@/components/UIProvider';
 import Link from 'next/link';
 import api from '@/lib/api';
 import { getApiErrorMessage, getApiErrorStatus } from '@/lib/apiError';
+import { sanitizePolicyHtml } from '@/lib/sanitizeHtml';
 import { ChevronRight } from 'lucide-react';
 import { notFound } from 'next/navigation';
 
@@ -57,7 +58,7 @@ export default function DeliveryPage() {
 
 
   return (
-    <div className={`min-h-screen font-sans flex flex-col transition-colors duration-300 ${isDark ? 'bg-[#0a0a0a] text-zinc-300' : 'bg-gray-50 text-gray-700'}`}>
+    <div className={`min-h-screen font-sans flex flex-col transition-colors duration-300 bg-transparent ${isDark ? 'text-zinc-300' : 'text-gray-700'}`}>
       <style>{`
         .policy-body-content ul {
           list-style-type: none;
@@ -79,15 +80,15 @@ export default function DeliveryPage() {
       `}</style>
 
       {/* HEADER */}
-      <HeaderClient storeName="Pizza&PastaInn" />
+      <HeaderClient storeName="Pizza Genie" />
 
       {/* HERO HERO TITLE */}
       <section className={`relative py-6 md:py-8 overflow-hidden border-b transition-colors duration-300 ${isDark ? 'bg-[#0f0f0f] border-zinc-900' : 'bg-white border-gray-200'}`}>
         <div className="max-w-6xl mx-auto px-6">
           {/* Breadcrumbs */}
           <nav className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider mb-4">
-            <Link href="/" className={`hover:text-[#f5c043] transition-colors ${isDark ? 'text-zinc-500' : 'text-gray-400'}`}>Trang chủ</Link>
-            <ChevronRight size={12} className={isDark ? 'text-zinc-700' : 'text-gray-300'} />
+            <Link href="/" className={`transition-colors ${isDark ? 'text-zinc-400 hover:text-[#f5c043]' : 'text-zinc-600 hover:text-[#9f280a]'}`}>Trang chủ</Link>
+            <ChevronRight size={12} className={isDark ? 'text-zinc-600' : 'text-zinc-400'} />
             <span className={isDark ? 'text-[#f5c043]' : 'text-[#007a3f]'}>Chính sách & Điều khoản</span>
           </nav>
 
@@ -99,7 +100,7 @@ export default function DeliveryPage() {
             </div>
 
             {updatedAt && (
-              <div className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold ${isDark ? 'bg-[#18181b] text-zinc-400 border border-zinc-800' : 'bg-gray-100 text-gray-500 border border-gray-200'
+              <div className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold ${isDark ? 'bg-[#18181b] text-zinc-400 border border-zinc-800' : 'bg-stone-100 text-stone-700 border border-stone-200'
                 }`}>
                 <span>Cập nhật lần cuối: {updatedAt}</span>
               </div>
@@ -112,27 +113,29 @@ export default function DeliveryPage() {
       <main className="flex-grow max-w-6xl w-full mx-auto px-6 py-12">
         {loading ? (
           <div className="flex h-64 items-center justify-center">
-            <span className="text-sm text-gray-500">Đang tải nội dung...</span>
+            <span className={`text-sm font-semibold px-5 py-2.5 rounded-full border shadow-sm ${isDark ? 'bg-[#161311]/90 border-white/10 text-zinc-300' : 'bg-white/95 border-[#e2d6c3] text-[#3f3428]'}`}>
+              Đang tải nội dung...
+            </span>
           </div>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-4 gap-10">
 
             {/* SIDEBAR TABLE OF CONTENTS */}
             <aside className="lg:col-span-1">
-              <div className="sticky top-28 space-y-4">
-                <h3 className={`text-base font-bold mb-4 flex items-center gap-2 ${isDark ? 'text-white' : 'text-gray-800'}`}>
+              <div className={`sticky top-28 space-y-4 rounded-2xl border p-5 backdrop-blur-md transition-colors ${isDark ? 'bg-[#14110f]/92 border-white/[0.08]' : 'bg-white/95 border-[#e2d6c3] shadow-sm'}`}>
+                <h3 className={`text-base font-bold mb-4 flex items-center gap-2 ${isDark ? 'text-white' : 'text-[#1c1208]'}`}>
                   <span>Mục lục nhanh</span>
                 </h3>
 
-                <nav className="flex flex-col gap-1 border-l border-zinc-800 pl-3">
+                <nav className={`flex flex-col gap-1 border-l pl-3 ${isDark ? 'border-zinc-800' : 'border-[#e2d6c3]'}`}>
                   {sections.map((sec) => {
                     return (
                       <a
                         key={sec.id}
                         href={`#sec-${sec.id.replace('.', '-')}`}
-                        className={`group flex items-center gap-2.5 py-2 text-[13.5px] font-medium leading-relaxed transition-all duration-200 -ml-[13px] border-l-2 pl-3 border-transparent hover:border-[#f5c043] ${isDark
-                            ? 'text-zinc-500 hover:text-white hover:pl-4'
-                            : 'text-gray-400 hover:text-gray-950 hover:pl-4 hover:border-[#007a3f]'
+                        className={`group flex items-center gap-2.5 py-2 text-[13.5px] font-semibold leading-relaxed transition-all duration-200 -ml-[13px] border-l-2 pl-3 border-transparent ${isDark
+                            ? 'text-zinc-400 hover:text-white hover:pl-4 hover:border-[#f5c043]'
+                            : 'text-[#4a3e30] hover:text-[#1c1208] hover:pl-4 hover:border-[#007a3f]'
                           }`}
                       >
                         <span>{sec.title}</span>
@@ -156,7 +159,7 @@ export default function DeliveryPage() {
                       </h2>
                       <div
                         className="space-y-3.5 leading-relaxed text-sm md:text-[14.5px] policy-body-content"
-                        dangerouslySetInnerHTML={{ __html: sec.body }}
+                        dangerouslySetInnerHTML={{ __html: sanitizePolicyHtml(sec.body) }}
                       />
                     </section>
                   ))}

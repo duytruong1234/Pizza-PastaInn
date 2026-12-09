@@ -5,30 +5,50 @@ import dotenv from 'dotenv';
 import { logger } from './utils/logger';
 import { connectRedis } from './utils/redis';
 import { globalErrorHandler } from './middleware/errorHandler';
+import { optionalVerifyToken, AuthRequest } from './middleware/auth';
+import { createRateLimiter } from './middleware/rateLimit';
+import { isValidImageBuffer } from './utils/sanitizeHtml';
+import prisma from './lib/prisma';
 import authRoutes from './routes/auth';
 import { autoCompleteOldOrders } from './jobs/autoCompleteOrders';
 
-// Load biến môi trường
-dotenv.config();
+// Load biến môi trường (override: true để nodemon reload .env khi khởi động lại)
+dotenv.config({ override: true });
 
 const app = express();
 const PORT = process.env.PORT || 4000;
+const isProduction = process.env.NODE_ENV === 'production';
+
+// ─── Security Headers ────────────────────────────────────────────────────────
+app.disable('x-powered-by');
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=()');
+  next();
+});
 
 // ─── Middleware ───────────────────────────────────────────────────────────────
 
-// CORS — cho phép frontend + admin truy cập
+// CORS — chỉ cho phép whitelist origin (production) hoặc localhost/127.0.0.1 (dev)
 const allowedOrigins = [
   process.env.FRONTEND_URL || 'http://localhost:3000',
   process.env.ADMIN_URL || 'http://localhost:3001',
-];
+  ...(process.env.EXTRA_CORS_ORIGINS ? process.env.EXTRA_CORS_ORIGINS.split(',').map((s) => s.trim()) : []),
+].filter(Boolean);
+
+const isLocalDevOrigin = (origin: string) =>
+  /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+
 app.use(
   cors({
     origin: function (origin, callback) {
-      // Cho phép requests không có origin (mobile apps, curl, etc.)
-      if (!origin || allowedOrigins.includes(origin)) {
+      // Cho phép server-to-server / webhook / curl không có Origin header
+      if (!origin || allowedOrigins.includes(origin) || (!isProduction && isLocalDevOrigin(origin))) {
         callback(null, true);
       } else {
-        callback(null, true); // Cho phép tất cả trong dev
+        callback(new Error(`Origin không được phép truy cập: ${origin}`));
       }
     },
     credentials: true,
@@ -83,13 +103,63 @@ const upload = multer({
   },
 });
 
-app.post('/api/upload', upload.single('image'), (req, res) => {
-  if (!req.file) {
-    return res.status(400).json({ success: false, message: 'Không có file nào được tải lên' });
-  }
-  const imageUrl = `/uploads/dishes/${req.file.filename}`;
-  res.json({ success: true, data: { url: imageUrl } });
+const uploadLimiter = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  max: 30,
+  keyPrefix: 'upload',
+  message: 'Bạn tải ảnh lên quá nhiều lần. Vui lòng thử lại sau 10 phút.',
 });
+
+async function authorizeUpload(req: AuthRequest, res: express.Response, next: express.NextFunction) {
+  // 1. Người dùng / Admin đã đăng nhập JWT
+  if (req.user) {
+    next();
+    return;
+  }
+  // 2. Khách vãng lai có phiên chat hợp lệ đang hoạt động
+  const guestSessionId =
+    typeof req.headers['x-guest-session-id'] === 'string'
+      ? req.headers['x-guest-session-id'].trim()
+      : '';
+  if (guestSessionId.length >= 12) {
+    const room = await prisma.chatRoom.findFirst({
+      where: { guest_session_id: guestSessionId, room_status: { in: ['pending', 'active'] } },
+      select: { room_id: true },
+    });
+    if (room) {
+      next();
+      return;
+    }
+  }
+  return res.status(401).json({ success: false, message: 'Vui lòng đăng nhập để tải ảnh lên' });
+}
+
+app.post(
+  '/api/upload',
+  uploadLimiter,
+  optionalVerifyToken,
+  authorizeUpload,
+  upload.single('image'),
+  (req, res) => {
+    if (!req.file) {
+      return res.status(400).json({ success: false, message: 'Không có file nào được tải lên' });
+    }
+    try {
+      const fd = fs.openSync(req.file.path, 'r');
+      const headerBuf = Buffer.alloc(16);
+      fs.readSync(fd, headerBuf, 0, 16, 0);
+      fs.closeSync(fd);
+      if (!isValidImageBuffer(headerBuf)) {
+        fs.unlinkSync(req.file.path);
+        return res.status(400).json({ success: false, message: 'Nội dung file không phải định dạng ảnh hợp lệ' });
+      }
+    } catch {
+      return res.status(400).json({ success: false, message: 'Không thể kiểm tra file tải lên' });
+    }
+    const imageUrl = `/uploads/dishes/${req.file.filename}`;
+    res.json({ success: true, data: { url: imageUrl } });
+  }
+);
 
 // ─── Routes ──────────────────────────────────────────────────────────────────
 
@@ -97,7 +167,7 @@ app.post('/api/upload', upload.single('image'), (req, res) => {
 app.get('/api/health', (_req, res) => {
   res.json({
     success: true,
-    message: 'Pizza&PastaInn API is running!',
+    message: 'Pizza Genie API is running!',
     timestamp: new Date().toISOString(),
   });
 });
@@ -121,7 +191,7 @@ app.use('/api/stores', storeRoutes);
 import shippingRoutes from './routes/shipping';
 app.use('/api/shipping', shippingRoutes);
 
-// Voucher & Loyalty routes (mã giảm giá & tích điểm thành viên)
+// Voucher routes (mã giảm giá)
 import voucherRoutes from './routes/voucher';
 app.use('/api/vouchers', voucherRoutes);
 
@@ -174,7 +244,7 @@ async function startServer() {
   setInterval(autoCompleteOldOrders, 30 * 60 * 1000);
 
   app.listen(PORT, () => {
-    logger.info(`Pizza&PastaInn API running at http://localhost:${PORT}`);
+    logger.info(`Pizza Genie API running at http://localhost:${PORT}`);
     logger.info(`Health check: http://localhost:${PORT}/api/health`);
   });
 }

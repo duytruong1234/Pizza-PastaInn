@@ -148,17 +148,19 @@ export default function ReorderFavorites({
   useEffect(() => {
     let cancelled = false;
 
-    if (!effectiveUserId) {
+    const token = useAuthStore.getState().token;
+    if (!effectiveUserId || !token) {
       setDishes([]);
       setSuggestions([]);
       setIsLoading(false);
       return;
     }
 
+    const authHeaders = { Authorization: `Bearer ${token}` };
     setIsLoading(true);
     const fetchFavorites = async () => {
       try {
-        const res = await fetch(`${API_BASE}/recommendations/reorder?user_id=${effectiveUserId}`);
+        const res = await fetch(`${API_BASE}/recommendations/reorder`, { headers: authHeaders });
         if (!res.ok) return;
         const json = await res.json();
         if (!cancelled && json.success && json.data) {
@@ -171,7 +173,7 @@ export default function ReorderFavorites({
 
     const fetchSuggestions = async () => {
       try {
-        const res = await fetch(`${API_BASE}/recommendations/history-suggestions?user_id=${effectiveUserId}&limit=6`);
+        const res = await fetch(`${API_BASE}/recommendations/history-suggestions?limit=6`, { headers: authHeaders });
         if (!res.ok) return;
         const json = await res.json();
         if (!cancelled && json.success && json.data) {
@@ -191,7 +193,7 @@ export default function ReorderFavorites({
     };
   }, [effectiveUserId]);
 
-  // Cold-start / Khách chưa đăng nhập (hoặc chưa có đơn): Gợi ý Content-Based theo món vừa xem gần nhất
+  // Cold-start / Khách chưa đăng nhập (hoặc chưa có đơn): Phương án A — Gợi ý món dùng kèm theo món vừa xem gần nhất
   useEffect(() => {
     if (!anchorViewedDish?.dish_id) {
       setSessionSimilar([]);
@@ -202,11 +204,16 @@ export default function ReorderFavorites({
     }
 
     let cancelled = false;
-    fetch(`${API_BASE}/recommendations/similar/${anchorViewedDish.dish_id}?limit=6`)
+    fetch(`${API_BASE}/recommendations/pairings/${anchorViewedDish.dish_id}?limit=6`)
       .then((r) => (r.ok ? r.json() : null))
       .then((json) => {
         if (!cancelled && json?.success && Array.isArray(json.data)) {
-          setSessionSimilar(json.data);
+          setSessionSimilar(
+            json.data.map((d: any) => ({
+              ...d,
+              match_reasons: d.reason ? [d.reason] : undefined,
+            }))
+          );
           setSuggStartIndex(0);
         }
       })
@@ -293,10 +300,10 @@ export default function ReorderFavorites({
         <div className="mb-8">
           <div className="flex items-center justify-between mb-4">
             <div>
-              <h2 className={`text-lg md:text-xl font-extrabold tracking-wide transition-colors ${isLight ? 'text-[#1c1208]' : 'text-white'}`}>
+              <h2 className={`text-lg md:text-xl font-extrabold tracking-wide transition-colors ${isLight ? 'text-[#1c1208] drop-shadow-[0_1px_0_rgba(255,255,255,0.85)]' : 'text-white'}`}>
                 {t('home.reorder_title')}
               </h2>
-              <p className={`text-xs transition-colors ${isLight ? 'text-[#6b5c4c]' : 'text-gray-400'}`}>
+              <p className={`text-xs font-medium transition-colors ${isLight ? 'text-[#3f3428]' : 'text-gray-400'}`}>
                 {t('home.reorder_desc')}
               </p>
             </div>
@@ -456,18 +463,18 @@ export default function ReorderFavorites({
         <div className="mb-4">
           <div className="flex items-center justify-between mb-4">
             <div>
-              <h2 className={`text-lg md:text-xl font-extrabold tracking-wide transition-colors ${isLight ? 'text-[#1c1208]' : 'text-white'}`}>
+              <h2 className={`text-lg md:text-xl font-extrabold tracking-wide transition-colors ${isLight ? 'text-[#1c1208] drop-shadow-[0_1px_0_rgba(255,255,255,0.85)]' : 'text-white'}`}>
                 {isSessionFallback
                   ? isEn
-                    ? `Similar To "${td(anchorViewedDish?.dish_name || '')}"`
-                    : `Món Ngon Cùng Vị Với "${td(anchorViewedDish?.dish_name || '')}"`
+                    ? `Recommended Pairings For "${td(anchorViewedDish?.dish_name || '')}"`
+                    : `Gợi Ý Dùng Kèm Với "${td(anchorViewedDish?.dish_name || '')}"`
                   : t('home.suggest_title')}
               </h2>
-              <p className={`text-xs transition-colors ${isLight ? 'text-[#6b5c4c]' : 'text-gray-400'}`}>
+              <p className={`text-xs font-medium transition-colors ${isLight ? 'text-[#3f3428]' : 'text-gray-400'}`}>
                 {isSessionFallback
                   ? isEn
-                    ? 'Selected based on shared ingredients and flavors with the dish you recently viewed'
-                    : 'Tuyển chọn những món có thành phần và hương vị gần gũi với món bạn vừa xem'
+                    ? 'Curated pairings & dishes most frequently ordered together with the dish you just viewed'
+                    : 'Các món ăn kèm hợp vị được cửa hàng tuyển chọn và nhiều thực khách gọi chung nhất'
                   : t('home.suggest_desc')}
               </p>
             </div>

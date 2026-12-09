@@ -210,10 +210,10 @@ export default function PopularDishes({ initialDishes }: { initialDishes?: DishI
       {/* Header */}
       <div className="flex items-center justify-between mb-4">
         <div>
-          <h2 className={`text-lg md:text-xl font-extrabold tracking-wide transition-colors ${isLight ? 'text-[#1c1208]' : 'text-white'}`}>
+          <h2 className={`text-lg md:text-xl font-extrabold tracking-wide transition-colors ${isLight ? 'text-[#1c1208] drop-shadow-[0_1px_0_rgba(255,255,255,0.85)]' : 'text-white'}`}>
             {t('home.popular_title')}
           </h2>
-          <p className={`text-xs transition-colors ${isLight ? 'text-[#6b5c4c]' : 'text-gray-400'}`}>
+          <p className={`text-xs font-medium transition-colors ${isLight ? 'text-[#3f3428]' : 'text-gray-400'}`}>
             {t('home.popular_desc')}
           </p>
         </div>

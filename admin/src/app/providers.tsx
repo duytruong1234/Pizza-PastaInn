@@ -4,6 +4,7 @@
 import { AuthProvider } from "@/lib/auth-context";
 import { SidebarProvider } from "@/components/Layouts/sidebar/sidebar-context";
 import { DialogProvider } from "@/components/ui/dialog-provider";
+import { ModalScrollLock } from "@/components/ModalScrollLock";
 import { ThemeProvider } from "next-themes";
 
 export function Providers({ children }: { children: React.ReactNode }) {
@@ -11,7 +12,10 @@ export function Providers({ children }: { children: React.ReactNode }) {
     <ThemeProvider defaultTheme="light" attribute="class">
       <AuthProvider>
         <SidebarProvider>
-          <DialogProvider>{children}</DialogProvider>
+          <DialogProvider>
+            <ModalScrollLock />
+            {children}
+          </DialogProvider>
         </SidebarProvider>
       </AuthProvider>
     </ThemeProvider>

@@ -1,38 +1,65 @@
 // Client API routes — chat trực tiếp với Admin
-import { Router } from 'express';
+import { Router, Response } from 'express';
 import prisma from '../lib/prisma';
 import { sendSuccess, sendError } from '../utils/response';
 import { logger } from '../utils/logger';
-import { Response, Request } from 'express';
+import { AuthRequest, optionalVerifyToken } from '../middleware/auth';
 
 const router = Router();
+
+function getGuestSessionId(req: AuthRequest): string | null {
+  const fromHeader = req.headers['x-guest-session-id'];
+  if (typeof fromHeader === 'string' && fromHeader.trim()) return fromHeader.trim();
+  const fromQuery = req.query.guest_session_id;
+  if (typeof fromQuery === 'string' && fromQuery.trim()) return fromQuery.trim();
+  const fromBody = req.body?.guest_session_id;
+  if (typeof fromBody === 'string' && fromBody.trim()) return fromBody.trim();
+  return null;
+}
+
+function canAccessChatRoom(
+  req: AuthRequest,
+  room: { customer_id: number | null; guest_session_id: string | null }
+): boolean {
+  if (req.user && (req.user.role === 'admin' || req.user.role === 'cashier')) {
+    return true;
+  }
+  if (room.customer_id && req.user && req.user.user_id === room.customer_id) {
+    return true;
+  }
+  const guestSessionId = getGuestSessionId(req);
+  if (room.guest_session_id && guestSessionId && room.guest_session_id === guestSessionId) {
+    return true;
+  }
+  return false;
+}
 
 /**
  * POST /api/chat/rooms/init
  * Khởi tạo hoặc tìm phòng chat hoạt động cho khách hàng/khách vãng lai
  */
-router.post('/rooms/init', async (req: Request, res: Response): Promise<void> => {
+router.post('/rooms/init', optionalVerifyToken, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const { customer_id, guest_session_id, guest_name, guest_phone, guest_address } = req.body;
 
-    // 1. Phía khách hàng đã đăng nhập
-    if (customer_id) {
-      const customerIdInt = parseInt(String(customer_id));
-      if (isNaN(customerIdInt)) {
-        sendError(res, 'Ma khach hang khong hop le', 400);
+    // 1. Phía khách hàng đã đăng nhập (bắt buộc xác thực JWT, không tin customer_id từ body)
+    if (req.user || customer_id !== undefined) {
+      if (!req.user) {
+        sendError(res, 'Vui lòng đăng nhập để sử dụng chat thành viên', 401);
         return;
       }
 
+      const customerIdInt = req.user.user_id;
       const customer = await prisma.user.findUnique({
         where: { user_id: customerIdInt },
         select: { user_id: true },
       });
 
       if (!customer) {
-        sendError(res, 'Khong tim thay khach hang', 404);
+        sendError(res, 'Không tìm thấy khách hàng', 404);
         return;
       }
-      
+
       // Tìm phòng chat đang chờ hoặc đang hoạt động
       let room = await prisma.chatRoom.findFirst({
         where: {
@@ -61,12 +88,18 @@ router.post('/rooms/init', async (req: Request, res: Response): Promise<void> =>
       return;
     }
 
-    // 2. Phía khách vãng lai (guest)
+    // 2. Phía khách vãng lai (guest) — bắt buộc guest_session_id đủ dài không dễ đoán
     if (guest_session_id) {
+      const normalizedSession = String(guest_session_id).trim();
+      if (normalizedSession.length < 12) {
+        sendError(res, 'Phiên khách vãng lai không hợp lệ', 400);
+        return;
+      }
+
       // Tìm phòng chat của session đang chờ hoặc đang hoạt động
       let room = await prisma.chatRoom.findFirst({
         where: {
-          guest_session_id: String(guest_session_id),
+          guest_session_id: normalizedSession,
           room_status: { in: ['pending', 'active'] },
         },
       });
@@ -81,10 +114,10 @@ router.post('/rooms/init', async (req: Request, res: Response): Promise<void> =>
       if (guest_name && guest_phone && guest_address) {
         room = await prisma.chatRoom.create({
           data: {
-            guest_session_id: String(guest_session_id),
-            guest_name: String(guest_name),
-            guest_phone: String(guest_phone),
-            guest_address: String(guest_address),
+            guest_session_id: normalizedSession,
+            guest_name: String(guest_name).trim(),
+            guest_phone: String(guest_phone).trim(),
+            guest_address: String(guest_address).trim(),
             room_status: 'pending',
           },
         });
@@ -93,10 +126,10 @@ router.post('/rooms/init', async (req: Request, res: Response): Promise<void> =>
       }
 
       // Chưa có phòng và thiếu thông tin -> Yêu cầu nhập form
-      sendSuccess(res, { 
-        data: null, 
+      sendSuccess(res, {
+        data: null,
         message: 'Yêu cầu điền thông tin để bắt đầu trò chuyện',
-        meta: { require_info: true } 
+        meta: { require_info: true }
       });
       return;
     }
@@ -110,13 +143,28 @@ router.post('/rooms/init', async (req: Request, res: Response): Promise<void> =>
 
 /**
  * GET /api/chat/rooms/:roomId/messages
- * Lấy danh sách tin nhắn của một phòng chat
+ * Lấy danh sách tin nhắn của một phòng chat (yêu cầu chính chủ / admin / khớp guest_session_id)
  */
-router.get('/rooms/:roomId/messages', async (req: Request, res: Response): Promise<void> => {
+router.get('/rooms/:roomId/messages', optionalVerifyToken, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const roomId = parseInt(String(req.params.roomId));
     if (isNaN(roomId)) {
       sendError(res, 'Mã phòng chat không hợp lệ', 400);
+      return;
+    }
+
+    const room = await prisma.chatRoom.findUnique({
+      where: { room_id: roomId },
+      select: { room_id: true, customer_id: true, guest_session_id: true },
+    });
+
+    if (!room) {
+      sendError(res, 'Phòng chat không tồn tại', 404);
+      return;
+    }
+
+    if (!canAccessChatRoom(req, room)) {
+      sendError(res, 'Bạn không có quyền truy cập phòng chat này', 403);
       return;
     }
 
@@ -140,10 +188,10 @@ router.get('/rooms/:roomId/messages', async (req: Request, res: Response): Promi
  * POST /api/chat/rooms/:roomId/messages
  * Gửi tin nhắn mới (Khách hàng hoặc Khách vãng lai gửi)
  */
-router.post('/rooms/:roomId/messages', async (req: Request, res: Response): Promise<void> => {
+router.post('/rooms/:roomId/messages', optionalVerifyToken, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const roomId = parseInt(String(req.params.roomId));
-    const { message_text, sender_id, image_urls } = req.body;
+    const { message_text, image_urls } = req.body;
 
     if (isNaN(roomId)) {
       sendError(res, 'Mã phòng chat không hợp lệ', 400);
@@ -155,7 +203,7 @@ router.post('/rooms/:roomId/messages', async (req: Request, res: Response): Prom
       return;
     }
 
-    // 1. Kiểm tra sự tồn tại của phòng
+    // 1. Kiểm tra sự tồn tại và quyền truy cập của phòng
     const room = await prisma.chatRoom.findUnique({
       where: { room_id: roomId }
     });
@@ -165,8 +213,14 @@ router.post('/rooms/:roomId/messages', async (req: Request, res: Response): Prom
       return;
     }
 
+    if (!canAccessChatRoom(req, room)) {
+      sendError(res, 'Bạn không có quyền gửi tin nhắn vào phòng chat này', 403);
+      return;
+    }
+
     // 2. Nếu phòng đã đóng -> Tự động mở lại ở trạng thái pending
     const statusUpdate = room.room_status === 'closed' ? 'pending' : undefined;
+    const verifiedSenderId = req.user ? req.user.user_id : null;
 
     // 3. Tạo tin nhắn mới bằng Transaction
     const message = await prisma.$transaction(async (tx) => {
@@ -174,7 +228,7 @@ router.post('/rooms/:roomId/messages', async (req: Request, res: Response): Prom
         data: {
           room_id: roomId,
           sender_type: 'customer', // API này dành riêng cho Client gửi tin
-          sender_id: sender_id ? parseInt(String(sender_id)) : null,
+          sender_id: verifiedSenderId,
           message_text: message_text || '',
           is_read: false,
         },

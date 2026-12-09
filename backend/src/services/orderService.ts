@@ -62,9 +62,8 @@ export interface CreateOrderInput {
   shipping_distance_meters?: number;
   // Items
   items: OrderItemInput[];
-  // Mã giảm giá & Điểm tích lũy
+  // Mã giảm giá
   voucher_code?: string | null;
-  redeem_points?: number;
   // GĐ2 — mã khách vãng lai của hệ gợi ý (localStorage) để gán đơn cho phiên gợi ý
   rec_guest_key?: string;
 }
@@ -74,11 +73,235 @@ export class OrderService {
   // ── Tạo đơn hàng mới ────────────────────────────────────────────────────────
 
   /**
+   * Tính lại toàn bộ giá đơn hàng từ cơ sở dữ liệu PostgreSQL (chống client sửa giá/số lượng).
+   */
+  static async verifyAndPriceOrderItems(items: OrderItemInput[]): Promise<{
+    verifiedItems: OrderItemInput[];
+    verifiedTotalPriceDish: number;
+  }> {
+    if (!Array.isArray(items) || items.length === 0) {
+      throw Object.assign(new Error('Giỏ hàng trống, không thể đặt hàng'), { statusCode: 400 });
+    }
+
+    const dishPriceIds = new Set<string>();
+    const comboIds = new Set<number>();
+    const toppingIds = new Set<number>();
+    const halfDishIds = new Set<number>();
+
+    for (const item of items) {
+      const qty = Number(item.quantity);
+      if (!Number.isInteger(qty) || qty < 1 || qty > 100) {
+        throw Object.assign(new Error('Số lượng món không hợp lệ (từ 1 đến 100)'), { statusCode: 400 });
+      }
+      if (item.dish_price_id) dishPriceIds.add(String(item.dish_price_id));
+      if (item.combo_id) comboIds.add(Number(item.combo_id));
+      for (const t of item.toppings || []) toppingIds.add(Number(t.topping_id));
+      for (const h of item.halves || []) {
+        if (h.dish_id) halfDishIds.add(Number(h.dish_id));
+        for (const t of h.toppings || []) toppingIds.add(Number(t.topping_id));
+      }
+      for (const sel of item.combo_selections || []) {
+        if (sel.dish_price_id) dishPriceIds.add(String(sel.dish_price_id));
+        for (const t of sel.toppings || []) toppingIds.add(Number(t.topping_id));
+        for (const h of sel.halves || []) {
+          if (h.dish_id) halfDishIds.add(Number(h.dish_id));
+          for (const t of h.toppings || []) toppingIds.add(Number(t.topping_id));
+        }
+      }
+    }
+
+    const [dishPrices, toppings, combos, halfDishPrices] = await Promise.all([
+      dishPriceIds.size > 0
+        ? prisma.dishPrice.findMany({ where: { dish_price_id: { in: [...dishPriceIds] } } })
+        : Promise.resolve([]),
+      toppingIds.size > 0
+        ? prisma.topping.findMany({ where: { topping_id: { in: [...toppingIds] } } })
+        : Promise.resolve([]),
+      comboIds.size > 0
+        ? prisma.combo.findMany({
+            where: { combo_id: { in: [...comboIds] } },
+            include: {
+              groups: {
+                include: {
+                  combo_items: {
+                    include: { dish_price: true },
+                  },
+                },
+              },
+            },
+          })
+        : Promise.resolve([]),
+      halfDishIds.size > 0
+        ? prisma.dishPrice.findMany({ where: { dish_id: { in: [...halfDishIds] } } })
+        : Promise.resolve([]),
+    ]);
+
+    const dishPriceMap = new Map(dishPrices.map((dp) => [dp.dish_price_id, dp]));
+    const toppingMap = new Map(toppings.map((t) => [t.topping_id, Math.max(0, Number(t.price_topping || 0))]));
+    const comboMap = new Map(combos.map((c) => [c.combo_id, c]));
+
+    const resolveToppings = (list?: ToppingInput[]): { sanitized: ToppingInput[]; total: number } => {
+      if (!Array.isArray(list) || list.length === 0) return { sanitized: [], total: 0 };
+      let total = 0;
+      const sanitized: ToppingInput[] = [];
+      for (const t of list) {
+        const tid = Number(t.topping_id);
+        if (!toppingMap.has(tid)) {
+          throw Object.assign(new Error(`Topping #${tid} không tồn tại`), { statusCode: 400 });
+        }
+        const qty = Number.isInteger(Number(t.quantity)) && Number(t.quantity) > 0 ? Number(t.quantity) : 1;
+        const unitPrice = toppingMap.get(tid)!;
+        total += unitPrice * qty;
+        sanitized.push({ topping_id: tid, quantity: qty, topping_price: unitPrice });
+      }
+      return { sanitized, total };
+    };
+
+    const findHalfDishPrice = (dishId: number, sizeId: number | null, crustId: number | null): number => {
+      const candidates = halfDishPrices.filter((p) => p.dish_id === dishId);
+      const exact = candidates.find((p) => p.size_id === sizeId && p.crust_id === crustId);
+      if (exact) return Math.max(0, Number(exact.dish_price || 0));
+      const sameSize = sizeId ? candidates.find((p) => p.size_id === sizeId) : undefined;
+      if (sameSize) return Math.max(0, Number(sameSize.dish_price || 0));
+      if (candidates[0]) return Math.max(0, Number(candidates[0].dish_price || 0));
+      throw Object.assign(new Error(`Không tìm thấy bảng giá cho món nửa-nửa #${dishId}`), { statusCode: 400 });
+    };
+
+    let verifiedTotalPriceDish = 0;
+    const verifiedItems: OrderItemInput[] = [];
+
+    for (const item of items) {
+      const quantity = Number(item.quantity);
+      const itemToppings = resolveToppings(item.toppings);
+      let unitPrice = 0;
+      let verifiedHalves = item.halves;
+      let verifiedComboSelections = item.combo_selections;
+
+      if (item.type === 'regular') {
+        const dp = item.dish_price_id ? dishPriceMap.get(String(item.dish_price_id)) : undefined;
+        if (!dp) {
+          throw Object.assign(new Error('Biến thể món ăn không hợp lệ hoặc không tồn tại'), { statusCode: 400 });
+        }
+        unitPrice = Math.max(0, Number(dp.dish_price || 0)) + itemToppings.total;
+      } else if (item.type === 'half_half') {
+        if (!item.halves || item.halves.length !== 2) {
+          throw Object.assign(new Error('Pizza Nửa-Nửa cần chọn đủ 2 vị pizza'), { statusCode: 400 });
+        }
+        const baseDp = item.dish_price_id ? dishPriceMap.get(String(item.dish_price_id)) : undefined;
+        const sizeId = baseDp?.size_id ?? null;
+        const crustId = baseDp?.crust_id ?? null;
+        const p1 = findHalfDishPrice(Number(item.halves[0].dish_id), sizeId, crustId);
+        const p2 = findHalfDishPrice(Number(item.halves[1].dish_id), sizeId, crustId);
+
+        let halvesToppingsTotal = 0;
+        verifiedHalves = item.halves.map((h) => {
+          const ht = resolveToppings(h.toppings);
+          halvesToppingsTotal += ht.total;
+          return { ...h, dish_id: Number(h.dish_id), toppings: ht.sanitized };
+        });
+
+        unitPrice = Math.round((p1 + p2) / 2) + itemToppings.total + halvesToppingsTotal;
+      } else if (item.type === 'combo') {
+        const combo = item.combo_id ? comboMap.get(Number(item.combo_id)) : undefined;
+        if (!combo || combo.is_active === false) {
+          throw Object.assign(new Error('Combo không tồn tại hoặc đã ngừng phục vụ'), { statusCode: 400 });
+        }
+        let extraItemsTotal = 0;
+        let comboToppingsTotal = 0;
+
+        verifiedComboSelections = (item.combo_selections || []).map((sel) => {
+          const group = combo.groups.find((g) => g.group_id === sel.group_id);
+          if (group) {
+            const matchedItem = group.combo_items.find((ci) => ci.dish_price_id === sel.dish_price_id);
+            const item1Extra = Math.max(0, Number(matchedItem?.price_extra || 0));
+
+            if (sel.is_half_half && sel.halves && sel.halves.length >= 2) {
+              const half2DishId = Number(sel.halves[1].dish_id);
+              const matched2 = group.combo_items.find(
+                (ci) =>
+                  ci.dish_price?.dish_id === half2DishId &&
+                  ci.dish_price?.size_id === matchedItem?.dish_price?.size_id &&
+                  ci.dish_price?.crust_id === matchedItem?.dish_price?.crust_id
+              );
+              const item2Extra = Math.max(0, Number(matched2?.price_extra || 0));
+              extraItemsTotal += Math.max(item1Extra, item2Extra);
+            } else {
+              extraItemsTotal += item1Extra;
+            }
+          }
+
+          const selToppings = resolveToppings(sel.toppings);
+          comboToppingsTotal += selToppings.total;
+
+          const selHalves = (sel.halves || []).map((h) => {
+            const ht = resolveToppings(h.toppings);
+            comboToppingsTotal += ht.total;
+            return { ...h, dish_id: Number(h.dish_id), toppings: ht.sanitized };
+          });
+
+          return {
+            ...sel,
+            toppings: selToppings.sanitized,
+            halves: selHalves,
+          };
+        });
+
+        unitPrice = Math.max(0, Number(combo.combo_price || 0)) + extraItemsTotal + itemToppings.total + comboToppingsTotal;
+      } else {
+        throw Object.assign(new Error('Loại sản phẩm trong đơn hàng không hợp lệ'), { statusCode: 400 });
+      }
+
+      const lineTotal = unitPrice * quantity;
+      verifiedTotalPriceDish += lineTotal;
+
+      verifiedItems.push({
+        ...item,
+        quantity,
+        order_price: lineTotal,
+        toppings: itemToppings.sanitized,
+        halves: verifiedHalves,
+        combo_selections: verifiedComboSelections,
+      });
+    }
+
+    return { verifiedItems, verifiedTotalPriceDish };
+  }
+
+  /**
    * Tạo đơn hàng đầy đủ trong 1 transaction:
    * orders → order_items → order_item_toppings / order_item_combos / order_item_half
    */
   static async createOrder(input: CreateOrderInput) {
-    // Tự động tính và xác thực chi nhánh gần nhất + phí giao hàng trước khi mở transaction DB
+    // 0. Kiểm tra phương thức thanh toán và hình thức nhận hàng chặt chẽ
+    if (input.payment_method !== 'cod' && input.payment_method !== 'vietqr') {
+      throw Object.assign(new Error('Phương thức thanh toán không hợp lệ'), { statusCode: 400 });
+    }
+    if (input.order_type !== 'delivery' && input.order_type !== 'pickup') {
+      throw Object.assign(new Error('Hình thức nhận hàng không hợp lệ'), { statusCode: 400 });
+    }
+
+    // 1. Xác minh địa chỉ đã lưu thuộc về đúng user_id đang đăng nhập
+    if (input.user_address_id) {
+      if (!input.user_id) {
+        throw Object.assign(new Error('Không thể sử dụng sổ địa chỉ khi chưa đăng nhập'), { statusCode: 403 });
+      }
+      const savedAddr = await prisma.userAddress.findUnique({
+        where: { user_address_id: Number(input.user_address_id) },
+      });
+      if (!savedAddr || savedAddr.user_id !== input.user_id) {
+        throw Object.assign(new Error('Địa chỉ giao hàng không thuộc về tài khoản của bạn'), { statusCode: 403 });
+      }
+      if (!input.customer_address && savedAddr.address_line) {
+        input.customer_address = savedAddr.address_line;
+      }
+    }
+
+    // 2. Tính lại 100% giá món/topping/combo từ PostgreSQL (chống giả mạo giá từ client)
+    const { verifiedItems, verifiedTotalPriceDish } = await OrderService.verifyAndPriceOrderItems(input.items);
+    input.items = verifiedItems;
+    input.total_price_dish = verifiedTotalPriceDish;
+
+    // 3. Tự động tính và xác thực chi nhánh gần nhất + phí giao hàng trước khi mở transaction DB
     if (input.order_type === 'delivery') {
       try {
         const calc = await ShippingService.calculateShipping(
@@ -94,20 +317,21 @@ export class OrderService {
           input.customer_longitude = calc.customer_longitude;
         }
       } catch (err: any) {
-        console.warn('[OrderService] Fallback to client shipping fields:', err?.message);
+        console.warn('[OrderService] Shipping geocode fallback to standard fee:', err?.message);
+        input.shipping_fee = 20000;
       }
     } else {
       input.shipping_fee = 0;
       input.shipping_distance_meters = undefined;
     }
 
-    // Xác thực Voucher & Điểm tích lũy đổi thưởng để tính tổng discount_amount
+    // 4. Xác thực Voucher để tính discount_amount (KHÔNG tin discount_amount từ client)
     let voucherDiscount = 0;
     let validVoucherCode: string | null = null;
     if (input.voucher_code && input.voucher_code.trim()) {
-      const vCheck = VoucherService.validateVoucher(
+      const vCheck = await VoucherService.validateVoucher(
         input.voucher_code,
-        input.total_price_dish || 0,
+        input.total_price_dish,
         input.shipping_fee || 0
       );
       if (vCheck.valid) {
@@ -116,44 +340,18 @@ export class OrderService {
       }
     }
 
-    let pointsDiscount = 0;
-    let pointsUsed = 0;
-    if (input.user_id && input.redeem_points && input.redeem_points > 0) {
-      try {
-        const loyalty = await VoucherService.getUserLoyaltySummary(input.user_id);
-        pointsUsed = Math.min(Math.floor(input.redeem_points), loyalty.available_points);
-        pointsDiscount = pointsUsed * (loyalty.point_value_vnd || 1000);
-      } catch {
-        pointsDiscount = 0;
-        pointsUsed = 0;
-      }
-    }
-
-    const totalDiscount =
-      voucherDiscount + pointsDiscount > 0
-        ? voucherDiscount + pointsDiscount
-        : input.discount_amount || 0;
+    const totalDiscount = Math.max(0, voucherDiscount);
     input.discount_amount = Math.min(
       totalDiscount,
-      (input.total_price_dish || 0) + (input.shipping_fee || 0)
+      input.total_price_dish + (input.shipping_fee || 0)
     );
+    input.total_order = Math.max(0, input.total_price_dish + (input.shipping_fee || 0) - input.discount_amount);
 
     const order = await OrderService.createOrderTx(input);
     if (validVoucherCode) {
-      VoucherService.incrementVoucherUsage(validVoucherCode);
-    }
-    if (input.user_id && pointsUsed > 0) {
-      VoucherService.saveLoyaltyRedemption({
-        order_id: order.order_id,
-        user_id: input.user_id,
-        points_used: pointsUsed,
-        discount_amount: pointsDiscount,
-        created_at: new Date().toISOString(),
-      });
+      await VoucherService.incrementVoucherUsage(validVoucherCode);
     }
     DailyDishSaleService.recordOrderSales(order.order_id, 1).catch(() => {});
-    // GĐ2 — gán đơn cho các món gợi ý khách đã thêm vào giỏ (chạy nền, không chặn đặt hàng)
-    // Trả về đơn hàng vừa tạo
     return order;
   }
 
@@ -219,7 +417,7 @@ export class OrderService {
           user_id: userId || null,
           user_address_id: userAddressId || null,
           payment_method: input.payment_method,
-          payment_status: (input.payment_method === 'cod' || input.payment_method === 'vietqr') ? 'pending' : 'paid',
+          payment_status: 'pending',
           total_price_dish: input.total_price_dish,
           shipping_fee: shippingFee,
           discount_amount: input.discount_amount || 0,
@@ -360,7 +558,7 @@ export class OrderService {
   }
 
   /**
-   * Hủy đơn hàng và khôi phục lại tồn kho món ăn/topping.
+   * Khách hàng tự hủy đơn hàng (chỉ cho phép khi đơn còn đang chờ xác nhận và chưa thanh toán).
    */
   static async cancelOrder(order_id: number) {
     return prisma.$transaction(async (tx) => {
@@ -370,7 +568,9 @@ export class OrderService {
       });
 
       if (!order) {
-        throw new Error('Không tìm thấy đơn hàng');
+        const notFoundErr: any = new Error('Không tìm thấy đơn hàng');
+        notFoundErr.statusCode = 404;
+        throw notFoundErr;
       }
 
       // Nếu đơn hàng đã bị hủy rồi, không làm gì thêm
@@ -378,7 +578,26 @@ export class OrderService {
         return order;
       }
 
-      // 5. Cập nhật trạng thái hủy đơn
+      // Không cho phép khách tự hủy khi đã thanh toán thành công
+      if (order.payment_status === 'paid') {
+        const paidErr: any = new Error(
+          'Đơn hàng đã thanh toán thành công, không thể tự hủy. Vui lòng liên hệ hotline cửa hàng để được hỗ trợ.'
+        );
+        paidErr.statusCode = 400;
+        throw paidErr;
+      }
+
+      // Không cho phép khách tự hủy khi cửa hàng đã xác nhận / đang nướng bánh / đang giao
+      const currentStatus = (order.order_status || 'pending').toLowerCase();
+      if (currentStatus !== 'pending') {
+        const statusErr: any = new Error(
+          'Cửa hàng đã xác nhận và bắt đầu chế biến đơn hàng này. Vui lòng liên hệ hotline nếu cần hỗ trợ.'
+        );
+        statusErr.statusCode = 400;
+        throw statusErr;
+      }
+
+      // Cập nhật trạng thái hủy đơn
       const updatedOrder = await tx.order.update({
         where: { order_id },
         data: {
@@ -388,7 +607,6 @@ export class OrderService {
       });
 
       DailyDishSaleService.recordOrderSales(order_id, -1).catch(() => {});
-      VoucherService.refundOrderRedemption(order_id);
       return updatedOrder;
     });
   }
@@ -633,13 +851,24 @@ export class OrderService {
       where: { order_id },
     });
     if (!existing) {
-      throw new Error('Không tìm thấy đơn hàng');
+      const err: any = new Error('Không tìm thấy đơn hàng');
+      err.statusCode = 404;
+      throw err;
     }
     if (existing.order_status === 'cancelled') {
-      throw new Error('Đơn hàng đã bị hủy, không thể đổi phương thức thanh toán');
+      const err: any = new Error('Đơn hàng đã bị hủy, không thể đổi phương thức thanh toán');
+      err.statusCode = 400;
+      throw err;
     }
     if (existing.payment_status === 'paid') {
-      throw new Error('Đơn hàng đã thanh toán, không thể đổi phương thức thanh toán');
+      const err: any = new Error('Đơn hàng đã thanh toán, không thể đổi phương thức thanh toán');
+      err.statusCode = 400;
+      throw err;
+    }
+    if ((existing.order_status || 'pending').toLowerCase() !== 'pending') {
+      const err: any = new Error('Đơn hàng đã được cửa hàng xác nhận xử lý, không thể đổi phương thức thanh toán');
+      err.statusCode = 400;
+      throw err;
     }
     return prisma.order.update({
       where: { order_id },

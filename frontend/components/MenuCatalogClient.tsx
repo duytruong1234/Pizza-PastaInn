@@ -1,12 +1,13 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
-import { Leaf, Flame, FishOff, Award, UtensilsCrossed, ArrowUpDown, RotateCcw } from 'lucide-react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { useRouter } from 'next/navigation';
+import { RotateCcw, ChevronDown, Check } from 'lucide-react';
 import ProductCard from './ProductCard';
 import { EmptyState } from './PageComponents';
 import { analyzeProductTaste } from '@/lib/tasteTags';
 import { useUI } from './UIProvider';
-import { useRecommendationStore } from '@/store/recommendationStore';
+import SuitableDishWizardModal from './SuitableDishWizardModal';
 
 type QuickFilterKey = 'all' | 'vegetarian' | 'no_spicy' | 'no_seafood' | 'extra_cheese';
 type SortKey = 'default' | 'price_asc' | 'price_desc';
@@ -16,6 +17,7 @@ interface MenuCatalogClientProps {
   categories: any[];
   activeCategory?: any;
   isFeaturedPage: boolean;
+  isVegetarianPage?: boolean;
   searchQuery: string;
 }
 
@@ -23,13 +25,22 @@ const QUICK_FILTERS: {
   key: QuickFilterKey;
   labelVi: string;
   labelEn: string;
-  icon?: React.ComponentType<{ size?: number; className?: string }>;
 }[] = [
   { key: 'all', labelVi: 'Tất cả', labelEn: 'All' },
-  { key: 'vegetarian', labelVi: 'Món chay', labelEn: 'Vegetarian', icon: Leaf },
-  { key: 'no_spicy', labelVi: 'Không cay', labelEn: 'Non-Spicy', icon: Flame },
-  { key: 'no_seafood', labelVi: 'Không hải sản', labelEn: 'No Seafood', icon: FishOff },
-  { key: 'extra_cheese', labelVi: 'Nhiều phô mai', labelEn: 'Extra Cheese', icon: Award },
+  { key: 'vegetarian', labelVi: 'Món chay', labelEn: 'Vegetarian' },
+  { key: 'no_spicy', labelVi: 'Không cay', labelEn: 'Non-Spicy' },
+  { key: 'no_seafood', labelVi: 'Không hải sản', labelEn: 'No Seafood' },
+  { key: 'extra_cheese', labelVi: 'Nhiều phô mai', labelEn: 'Extra Cheese' },
+];
+
+const SORT_OPTIONS: {
+  key: SortKey;
+  labelVi: string;
+  labelEn: string;
+}[] = [
+  { key: 'default', labelVi: 'Sắp xếp: Mặc định', labelEn: 'Sort: Default' },
+  { key: 'price_asc', labelVi: 'Giá: Thấp đến Cao', labelEn: 'Price: Low to High' },
+  { key: 'price_desc', labelVi: 'Giá: Cao đến Thấp', labelEn: 'Price: High to Low' },
 ];
 
 export default function MenuCatalogClient({
@@ -37,26 +48,65 @@ export default function MenuCatalogClient({
   categories,
   activeCategory,
   isFeaturedPage,
+  isVegetarianPage = false,
   searchQuery,
 }: MenuCatalogClientProps) {
+  const router = useRouter();
   const { theme, lang, td } = useUI();
-  const openQuiz = useRecommendationStore((s) => s.openQuiz);
   const isLight = theme === 'light';
   const isEn = lang === 'en';
 
   const [activeFilter, setActiveFilter] = useState<QuickFilterKey>('all');
   const [sortBy, setSortBy] = useState<SortKey>('default');
+  const [isSortOpen, setIsSortOpen] = useState(false);
+  const [isSuitableWizardOpen, setIsSuitableWizardOpen] = useState(false);
+  const sortMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isSortOpen) return;
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (sortMenuRef.current && !sortMenuRef.current.contains(e.target as Node)) {
+        setIsSortOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsSortOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [isSortOpen]);
+
+  const currentSortOption =
+    SORT_OPTIONS.find((opt) => opt.key === sortBy) || SORT_OPTIONS[0];
+
+  const isComboTab = activeCategory?.category_name?.toLowerCase() === 'combo';
+
+  const handleSelectQuickFilter = (key: QuickFilterKey) => {
+    if (key === 'vegetarian' && isComboTab) {
+      // Nếu đang ở danh mục Combo, chuyển sang truy vấn danh sách món chay từ bảng dishes (dishes.dish_type = 'chay')
+      router.push('/?diet=chay');
+      return;
+    }
+    setActiveFilter(key);
+  };
 
   const filteredAndSortedProducts = useMemo(() => {
     let list = products.filter((item) => {
       if (activeFilter === 'all') return true;
+      if (activeFilter === 'vegetarian') {
+        return !item.isCombo && item.dish_type === 'chay';
+      }
+
       const taste = analyzeProductTaste({
         name: item.name,
         ingredients: item.ingredients,
         dish_type: item.dish_type,
       });
 
-      if (activeFilter === 'vegetarian') return taste.isVegetarian;
       if (activeFilter === 'no_spicy') return !taste.isSpicy;
       if (activeFilter === 'no_seafood') return !taste.isSeafood;
       if (activeFilter === 'extra_cheese') return taste.isCheesy;
@@ -88,37 +138,50 @@ export default function MenuCatalogClient({
           {!searchQuery ? (
             <div className="flex items-baseline gap-2.5">
               <h2 className="text-lg md:text-xl font-extrabold menu-section-heading tracking-wide uppercase">
-                {isFeaturedPage
+                {isVegetarianPage
                   ? isEn
-                    ? 'Full Menu'
-                    : 'Toàn bộ thực đơn'
-                  : td(activeCategory?.category_name) || (isEn ? 'Menu' : 'Thực đơn')}
+                    ? 'Vegetarian Dishes'
+                    : 'Danh sách món ăn chay'
+                  : isFeaturedPage
+                    ? isEn
+                      ? 'Full Menu'
+                      : 'Toàn bộ thực đơn'
+                    : td(activeCategory?.category_name) || (isEn ? 'Menu' : 'Thực đơn')}
               </h2>
-              <span
-                className={`text-xs font-semibold ${
-                  isLight ? 'text-[#6e6254]' : 'text-white/50'
-                }`}
-              >
-                ({filteredAndSortedProducts.length} {isEn ? 'items' : 'món'})
-              </span>
             </div>
           ) : (
             <div />
           )}
 
-          {/* Bộ lọc nhanh theo khẩu vị & Sắp xếp giá */}
+          {/* Bộ lọc nhanh theo khẩu vị, Gợi ý món phù hợp & Sắp xếp giá */}
           {products.length > 0 && (
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setIsSuitableWizardOpen(true)}
+                className="inline-flex items-center px-3.5 py-1.5 rounded-full text-xs font-extrabold transition-all cursor-pointer shrink-0 bg-[#ee2828] hover:bg-[#d42020] text-white shadow-sm"
+              >
+                <span>{isEn ? 'Find Suitable Dish' : 'Gợi ý món ăn phù hợp'}</span>
+              </button>
+
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
                 {QUICK_FILTERS.map((f) => {
-                  const Icon = f.icon;
-                  const selected = activeFilter === f.key;
+                  const selected =
+                    f.key === 'vegetarian' && isVegetarianPage
+                      ? true
+                      : activeFilter === f.key && !(f.key === 'all' && isVegetarianPage);
                   return (
                     <button
                       key={f.key}
                       type="button"
-                      onClick={() => setActiveFilter(f.key)}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer shrink-0 border ${
+                      onClick={() => {
+                        if (isVegetarianPage && f.key === 'all') {
+                          router.push('/');
+                          return;
+                        }
+                        handleSelectQuickFilter(f.key);
+                      }}
+                      className={`inline-flex items-center px-3.5 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer shrink-0 border ${
                         selected
                           ? 'bg-[#f5c043] text-zinc-950 border-[#f5c043] shadow-sm'
                           : isLight
@@ -126,57 +189,103 @@ export default function MenuCatalogClient({
                             : 'bg-zinc-900/75 text-zinc-300 border-white/10 hover:border-white/25 hover:text-white'
                       }`}
                     >
-                      {Icon && <Icon size={13} />}
                       <span>{isEn ? f.labelEn : f.labelVi}</span>
                     </button>
                   );
                 })}
               </div>
 
-              <div className="relative flex items-center">
-                <ArrowUpDown
-                  size={13}
-                  className={`absolute left-3 pointer-events-none ${
-                    isLight ? 'text-[#6e6254]' : 'text-zinc-400'
-                  }`}
-                />
-                <select
-                  value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value as SortKey)}
+              <div ref={sortMenuRef} className="relative flex items-center">
+                <button
+                  type="button"
+                  onClick={() => setIsSortOpen((open) => !open)}
+                  aria-haspopup="listbox"
+                  aria-expanded={isSortOpen}
                   aria-label={isEn ? 'Sort by price' : 'Sắp xếp theo giá'}
-                  className={`pl-8 pr-7 py-1.5 rounded-full text-xs font-bold border outline-none transition-all cursor-pointer ${
-                    isLight
-                      ? 'bg-white/90 text-[#2e2418] border-[#e2d8c9] hover:border-[#c9bba6]'
-                      : 'bg-zinc-900/85 text-zinc-200 border-white/10 hover:border-white/25'
+                  className={`inline-flex items-center justify-between gap-2 px-3.5 py-1.5 rounded-full text-xs font-bold border outline-none transition-all cursor-pointer shrink-0 ${
+                    sortBy !== 'default'
+                      ? isLight
+                        ? 'bg-[#fff9eb] text-[#1c1208] border-[#e2b444] shadow-sm'
+                        : 'bg-[#f5c043]/15 text-[#f5c043] border-[#f5c043]/40'
+                      : isLight
+                        ? 'bg-white/90 text-[#2e2418] border-[#e2d8c9] hover:border-[#c9bba6] hover:bg-white'
+                        : 'bg-zinc-900/85 text-zinc-200 border-white/10 hover:border-white/25'
                   }`}
                 >
-                  <option value="default" className="bg-zinc-900 text-white">
-                    {isEn ? 'Sort: Default' : 'Sắp xếp: Mặc định'}
-                  </option>
-                  <option value="price_asc" className="bg-zinc-900 text-white">
-                    {isEn ? 'Price: Low to High' : 'Giá: Thấp đến Cao'}
-                  </option>
-                  <option value="price_desc" className="bg-zinc-900 text-white">
-                    {isEn ? 'Price: High to Low' : 'Giá: Cao đến Thấp'}
-                  </option>
-                </select>
+                  <span>{isEn ? currentSortOption.labelEn : currentSortOption.labelVi}</span>
+                  <ChevronDown
+                    size={14}
+                    strokeWidth={2.2}
+                    className={`transition-transform duration-200 ${
+                      isSortOpen ? 'rotate-180' : ''
+                    } ${isLight ? 'text-[#6e6254]' : 'text-zinc-400'}`}
+                  />
+                </button>
+
+                {isSortOpen && (
+                  <div
+                    role="listbox"
+                    aria-label={isEn ? 'Sort options' : 'Tùy chọn sắp xếp'}
+                    className={`absolute right-0 top-[calc(100%+6px)] z-50 min-w-[188px] rounded-2xl border p-1.5 backdrop-blur-md transition-all animate-in fade-in zoom-in-95 duration-150 ${
+                      isLight
+                        ? 'bg-[#fffdf9]/98 border-[#dfd3bf] shadow-[0_12px_30px_rgba(28,18,8,0.14)]'
+                        : 'bg-[#1c1815]/98 border-white/15 shadow-[0_14px_34px_rgba(0,0,0,0.55)]'
+                    }`}
+                  >
+                    {SORT_OPTIONS.map((opt) => {
+                      const isSelected = sortBy === opt.key;
+                      return (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          role="option"
+                          aria-selected={isSelected}
+                          onClick={() => {
+                            setSortBy(opt.key);
+                            setIsSortOpen(false);
+                          }}
+                          className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-left text-xs transition-colors cursor-pointer ${
+                            isSelected
+                              ? isLight
+                                ? 'bg-[#f5c043]/25 text-[#1c1208] font-extrabold'
+                                : 'bg-[#f5c043]/15 text-[#f5c043] font-extrabold'
+                              : isLight
+                                ? 'text-[#4a3e30] font-semibold hover:bg-[#f4ede2] hover:text-[#1c1208]'
+                                : 'text-zinc-300 font-semibold hover:bg-white/[0.08] hover:text-white'
+                          }`}
+                        >
+                          <span>{isEn ? opt.labelEn : opt.labelVi}</span>
+                          {isSelected && (
+                            <Check
+                              size={13}
+                              strokeWidth={2.6}
+                              className={isLight ? 'text-[#9f280a]' : 'text-[#f5c043]'}
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
-              {hasCustomFilter && (
+              {(hasCustomFilter || isVegetarianPage) && (
                 <button
                   type="button"
                   onClick={() => {
                     setActiveFilter('all');
                     setSortBy('default');
+                    if (isVegetarianPage) {
+                      router.push('/');
+                    }
                   }}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-[11px] font-bold transition-colors cursor-pointer ${
+                  className={`inline-flex items-center px-3 py-1.5 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
                     isLight
-                      ? 'text-[#b42318] hover:bg-red-50'
-                      : 'text-amber-300 hover:bg-white/10'
+                      ? 'bg-white/92 border-red-200 text-[#b42318] hover:bg-red-50 shadow-xs'
+                      : 'bg-white/[0.06] border-white/15 text-amber-300 hover:bg-white/10'
                   }`}
                   title={isEn ? 'Reset filters' : 'Đặt lại bộ lọc'}
                 >
-                  <RotateCcw size={12} />
                   <span>{isEn ? 'Reset' : 'Đặt lại'}</span>
                 </button>
               )}
@@ -209,8 +318,8 @@ export default function MenuCatalogClient({
                 }`}
               >
                 {isEn
-                  ? 'Try switching to another taste filter or let us suggest dishes for you.'
-                  : 'Bạn có thể đổi sang bộ lọc khẩu vị khác hoặc mở mục tư vấn chọn món nhé.'}
+                  ? 'Try switching to another taste filter or reset to view the full menu.'
+                  : 'Bạn có thể đổi sang bộ lọc khẩu vị khác hoặc xem lại toàn bộ thực đơn nhé.'}
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2.5">
                 <button
@@ -225,14 +334,6 @@ export default function MenuCatalogClient({
                   <span>
                     {isEn ? `View all ${products.length} items` : `Xem toàn bộ ${products.length} món`}
                   </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openQuiz('empty_filter')}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#ee2828] text-white text-xs font-extrabold hover:bg-[#d41f1f] transition-colors cursor-pointer"
-                >
-                  <UtensilsCrossed size={13} />
-                  <span>{isEn ? 'Menu Guide' : 'Tư vấn chọn món'}</span>
                 </button>
               </div>
             </div>
@@ -268,6 +369,13 @@ export default function MenuCatalogClient({
             );
           })}
         </div>
+      )}
+
+      {isSuitableWizardOpen && (
+        <SuitableDishWizardModal
+          isOpen={isSuitableWizardOpen}
+          onClose={() => setIsSuitableWizardOpen(false)}
+        />
       )}
     </>
   );

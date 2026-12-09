@@ -12,9 +12,12 @@ import {
 import {
   type AdminUser,
   getStoredUser,
+  getToken,
   getMe,
   logoutAdmin,
   isAuthenticated,
+  setAdminTokenCookie,
+  clearAdminTokenCookie,
 } from "@/lib/auth";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -46,7 +49,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    // Đọc user từ localStorage trước (tốc độ nhanh)
+    // Đọc user từ localStorage trước (tốc độ nhanh) và đồng bộ cookie cho proxy
+    const storedToken = getToken();
+    if (storedToken) {
+      setAdminTokenCookie(storedToken, true);
+    }
     const storedUser = getStoredUser();
     if (storedUser) {
       setUser(storedUser);
@@ -60,13 +67,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setUser(freshUser);
         localStorage.setItem("admin_user", JSON.stringify(freshUser));
       } else {
-        // Token không hợp lệ
+        // Chỉ xóa phiên khi server xác nhận 401/403 (token hết hạn/không hợp lệ)
         setUser(null);
         localStorage.removeItem("admin_token");
         localStorage.removeItem("admin_user");
+        clearAdminTokenCookie();
       }
     } catch {
-      // API lỗi — giữ user từ localStorage
+      // Lỗi mạng tạm thời / timeout — giữ nguyên user & token cục bộ, không đá đăng xuất
     } finally {
       setIsLoading(false);
     }

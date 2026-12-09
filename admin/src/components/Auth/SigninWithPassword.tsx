@@ -2,14 +2,23 @@
 "use client";
 
 import { EmailIcon, PasswordIcon } from "@/assets/icons";
-import { loginAdmin } from "@/lib/auth";
+import { loginAdmin, getToken, setAdminTokenCookie } from "@/lib/auth";
+import { getApiErrorMessage } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
-import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { toast } from "sonner";
 import InputGroup from "../FormElements/InputGroup";
 import { Checkbox } from "../FormElements/checkbox";
+
+function sanitizeCallbackUrl(raw: string | null): string {
+  if (!raw) return "/";
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//") && !trimmed.startsWith("/\\")) {
+    return trimmed;
+  }
+  return "/";
+}
 
 export default function SigninWithPassword() {
   const router = useRouter();
@@ -24,6 +33,16 @@ export default function SigninWithPassword() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
+  // Đồng bộ cookie nếu phiên cũ đang lưu ở localStorage nhưng chưa có cookie proxy
+  useEffect(() => {
+    const existingToken = getToken();
+    if (existingToken) {
+      setAdminTokenCookie(existingToken, true);
+      const callbackURL = sanitizeCallbackUrl(searchParams.get("callbackUrl"));
+      router.replace(callbackURL);
+    }
+  }, [router, searchParams]);
+
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setData({
       ...data,
@@ -34,13 +53,34 @@ export default function SigninWithPassword() {
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setError("");
+
+    const emailTrimmed = data.email.trim();
+    if (!emailTrimmed) {
+      const msg = "Vui lòng nhập email quản trị";
+      setError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTrimmed)) {
+      const msg = "Định dạng email không hợp lệ";
+      setError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (!data.password) {
+      const msg = "Vui lòng nhập mật khẩu";
+      setError(msg);
+      toast.error(msg);
+      return;
+    }
+
     setLoading(true);
 
     try {
-      const callbackURL = searchParams.get("callbackUrl") || "/";
+      const callbackURL = sanitizeCallbackUrl(searchParams.get("callbackUrl"));
 
-      // Gọi API backend Pizza để đăng nhập
-      await loginAdmin(data.email, data.password);
+      // Gọi API backend Pizza Genie để đăng nhập
+      await loginAdmin(emailTrimmed, data.password, data.remember);
 
       // Refresh auth context
       await refreshUser();
@@ -49,10 +89,7 @@ export default function SigninWithPassword() {
       router.refresh();
       toast.success("Đăng nhập thành công");
     } catch (err: unknown) {
-      const message =
-        err instanceof Error
-          ? err.message
-          : "Đăng nhập thất bại, vui lòng thử lại";
+      const message = getApiErrorMessage(err, "Đăng nhập thất bại, vui lòng thử lại");
       setError(message);
       toast.error(message);
     } finally {

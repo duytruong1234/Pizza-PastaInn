@@ -56,7 +56,7 @@ export const useWishlistStore = create<WishlistStore>()(
       clearWishlist: () => set({ items: [] }),
     }),
     {
-      name: 'pizza-inn-wishlist-storage',
+      name: 'pizza-genie-wishlist-storage',
     }
   )
 );

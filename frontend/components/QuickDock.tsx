@@ -8,6 +8,7 @@ import api from '../lib/api';
 import { useAuthStore } from '../store/authStore';
 import { useCartStore } from '../store/cartStore';
 import { useUI } from './UIProvider';
+import { useDialog } from './ui/dialog-provider';
 import { BACKEND_URL } from '../lib/config';
 
 interface MessageImage {
@@ -63,6 +64,7 @@ export default function QuickDock() {
   const { user, clearAuth } = useAuthStore();
   const cartItemsCount = useCartStore(s => s.items.length);
   const { isCartOpen, isCartPinned, theme, lang } = useUI();
+  const { showAlert } = useDialog();
   const isLight = theme === 'light';
   const isEn = lang === 'en';
   const [isMounted, setIsMounted] = useState(false);
@@ -72,6 +74,18 @@ export default function QuickDock() {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setIsMounted(true);
   }, []);
+
+  useEffect(() => {
+    if (!contactOpen && !chatOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setContactOpen(false);
+        setChatOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [contactOpen, chatOpen]);
   const [activeRoomId, setActiveRoomId] = useState<number | null>(null);
   const [roomStatus, setRoomStatus] = useState<string>('pending');
   const [dbMessages, setDbMessages] = useState<DBMessage[]>([]);
@@ -115,7 +129,10 @@ export default function QuickDock() {
 
     const fetchLiveMessages = async () => {
       try {
-        const response = await api.get(`/chat/rooms/${activeRoomId}/messages`);
+        const guestSessionId = sessionStorage.getItem('chat_guest_session_id');
+        const response = await api.get(`/chat/rooms/${activeRoomId}/messages`, {
+          headers: guestSessionId ? { 'X-Guest-Session-Id': guestSessionId } : undefined,
+        });
         if (response.data?.success) {
           setDbMessages(response.data.data);
         }
@@ -161,7 +178,7 @@ export default function QuickDock() {
     }
 
     // 2. Nếu là khách vãng lai -> Kiểm tra xem đã có session_id trong sessionStorage chưa
-    let sessionId = sessionStorage.getItem('chat_guest_session_id');
+    const sessionId = sessionStorage.getItem('chat_guest_session_id');
     if (sessionId) {
       try {
         const response = await api.post('/chat/rooms/init', {
@@ -210,7 +227,11 @@ export default function QuickDock() {
     setFormErrors({});
     let sessionId = sessionStorage.getItem('chat_guest_session_id');
     if (!sessionId) {
-      sessionId = `guest_${Date.now()}_${Math.random().toString(36).substring(2, 11)}`;
+      const randomPart =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID().replace(/-/g, '')
+          : `${Date.now()}_${Math.random().toString(36).slice(2)}_${Math.random().toString(36).slice(2)}`;
+      sessionId = `guest_${randomPart}`;
       sessionStorage.setItem('chat_guest_session_id', sessionId);
     }
 
@@ -239,7 +260,9 @@ export default function QuickDock() {
 
     const allowedTypes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
     if (!allowedTypes.includes(file.type)) {
-      alert('Chỉ chấp nhận file ảnh (jpg, png, gif, webp)');
+      await showAlert(
+        isEn ? 'Only image files (jpg, png, gif, webp) are supported.' : 'Chỉ chấp nhận file ảnh (jpg, png, gif, webp).'
+      );
       return;
     }
 
@@ -248,9 +271,11 @@ export default function QuickDock() {
     formData.append('image', file);
 
     try {
+      const guestSessionId = sessionStorage.getItem('chat_guest_session_id');
       const res = await api.post('/upload', formData, {
         headers: {
-          'Content-Type': 'multipart/form-data'
+          'Content-Type': 'multipart/form-data',
+          ...(guestSessionId ? { 'X-Guest-Session-Id': guestSessionId } : {}),
         }
       });
       if (res.data?.success) {
@@ -262,7 +287,9 @@ export default function QuickDock() {
       }
     } catch (err) {
       console.warn('Error uploading image:', getApiErrorMessage(err));
-      alert('Không thể tải ảnh lên, vui lòng thử lại');
+      await showAlert(
+        isEn ? 'Failed to upload image. Please try again.' : 'Không thể tải ảnh lên, vui lòng thử lại.'
+      );
     } finally {
       setIsUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -292,7 +319,10 @@ export default function QuickDock() {
       setInputText('');
       setPreviewImages([]);
 
-      const response = await api.post(`/chat/rooms/${activeRoomId}/messages`, payload);
+      const guestSessionId = sessionStorage.getItem('chat_guest_session_id');
+      const response = await api.post(`/chat/rooms/${activeRoomId}/messages`, payload, {
+        headers: guestSessionId ? { 'X-Guest-Session-Id': guestSessionId } : undefined,
+      });
       if (response.data?.success) {
         const newMsg = response.data.data;
         setDbMessages((prev) => [...prev, newMsg]);
@@ -345,7 +375,7 @@ export default function QuickDock() {
       {/* ── Contact Support Modal ("Liên hệ hỗ trợ") ──────────────────────────────── */}
       {contactOpen && (
         <div
-          className={`fixed z-[1000] w-[calc(100vw-2rem)] sm:w-[400px] border rounded-[28px] p-6 animate-fadeIn select-none overflow-hidden transition-colors duration-200 ${
+          className={`fixed z-[110] w-[calc(100vw-2rem)] sm:w-[400px] border rounded-[28px] p-5 sm:p-6 animate-fadeIn overflow-hidden transition-colors duration-200 ${
             isLight
               ? 'bg-white border-zinc-200/90 text-zinc-900 shadow-[0_18px_50px_rgba(0,0,0,0.14)]'
               : 'bg-[#2a1f1a] border-white/[0.08] text-white shadow-[0_15px_45px_rgba(0,0,0,0.5)]'
@@ -375,10 +405,10 @@ export default function QuickDock() {
           </div>
 
           {/* Grid of contact options */}
-          <div className="grid grid-cols-2 gap-3.5 my-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 my-5">
             {/* Zalo Card */}
             <a 
-              href="https://zalo.me/0982636800" 
+              href="https://zalo.me/02839240343" 
               target="_blank" 
               rel="noopener noreferrer"
               className={`border p-3.5 rounded-2xl flex items-center gap-3 cursor-pointer active:scale-[0.97] transition-all ${
@@ -390,15 +420,15 @@ export default function QuickDock() {
               <svg className={`w-10 h-10 shrink-0 rounded-[10px] ${isLight ? 'border border-zinc-200/80 shadow-2xs' : ''}`} viewBox="0 0 40 40" fill="none">
                 <rect width="40" height="40" rx="10" fill="white" />
                 <path d="M20 6C11.16 6 4 11.6 4 18.5C4 22.4 6.3 25.8 9.9 27.9L8.2 33.3C8.1 33.6 8.3 34 8.7 34C8.9 34 9.1 33.9 9.2 33.8L15.3 29.8C16.8 30.6 18.4 31 20 31C28.8 31 36 25.4 36 18.5C36 11.6 28.8 6 20 6Z" fill="#0068FF" />
-                <text x="20" y="22.5" fill="white" fontSize="9" fontWeight="900" fontFamily="system-ui, sans-serif" textAnchor="middle">Zalo</text>
+                <text x="20" y="22.5" fill="white" fontSize="9" fontWeight="900" fontFamily='"Times New Roman", Times, serif' textAnchor="middle">Zalo</text>
               </svg>
               <span className={`font-extrabold text-sm ${isLight ? 'text-zinc-900' : 'text-white'}`}>Zalo</span>
             </a>
 
             {/* Phone Hotline Card */}
             <a 
-              href="tel:0982636800"
-              className={`border p-3.5 rounded-2xl flex items-center gap-3 cursor-pointer active:scale-[0.97] transition-all ${
+              href="tel:02839240343"
+              className={`border p-3.5 rounded-2xl flex items-center gap-3 cursor-pointer active:scale-[0.97] transition-all min-w-0 ${
                 isLight
                   ? 'bg-zinc-50 hover:bg-zinc-100 border-zinc-200/90 shadow-xs'
                   : 'bg-[#110a04] border-white/[0.04] hover:bg-[#1c1208]/90 shadow'
@@ -409,7 +439,7 @@ export default function QuickDock() {
                   <path d="M20.01 15.38c-1.23-.13-2.42-.54-3.52-1.21-.36-.22-.8-.17-1.11.14l-2.33 2.33c-2.91-1.49-5.28-3.86-6.77-6.77l2.33-2.33c.31-.31.36-.75.14-1.11C8.14 5.34 7.73 4.15 7.6 2.92c-.1-.97-.91-1.69-1.89-1.69H3.19C2.1 1.23 1.2 2.14 1.26 3.24c.48 8.65 7.4 15.57 16.05 16.05 1.1.06 2.01-.84 2.01-1.93v-2.52c0-.98-.72-1.79-1.31-1.46z" />
                 </svg>
               </div>
-              <span className={`font-extrabold text-[13px] tracking-tight whitespace-nowrap ${isLight ? 'text-zinc-900' : 'text-white'}`}>0982 636 800</span>
+              <span className={`font-extrabold text-[13px] tracking-tight whitespace-nowrap ${isLight ? 'text-zinc-900' : 'text-white'}`}>028 3924 0343</span>
             </a>
 
             {/* TikTok Card */}
@@ -483,12 +513,16 @@ export default function QuickDock() {
       {/* ── Chatbot Panel Window ────────────────────────────────────────── */}
       {chatOpen && (
         <div
-          className={`fixed z-[1000] w-[calc(100vw-2rem)] sm:w-[375px] h-[500px] sm:h-[525px] flex flex-col border rounded-[28px] overflow-hidden overscroll-contain animate-fadeIn select-none ${
+          role="dialog"
+          aria-label={isEn ? 'Support Staff Chat' : 'Chat với nhân viên hỗ trợ'}
+          className={`fixed z-[110] w-[calc(100vw-2rem)] sm:w-[375px] flex flex-col border rounded-[28px] overflow-hidden overscroll-contain animate-fadeIn ${
             isLight
               ? 'bg-white border-zinc-200/90 shadow-[0_18px_50px_rgba(0,0,0,0.14)]'
               : 'bg-[#1a1513] border-white/10 shadow-[0_20px_50px_rgba(0,0,0,0.6)]'
           } ${
-            hasMobileCartBar ? 'bottom-36 lg:bottom-24' : 'bottom-22 lg:bottom-24'
+            hasMobileCartBar
+              ? 'bottom-36 lg:bottom-24 h-[min(470px,calc(100dvh-10.5rem))] sm:h-[min(540px,calc(100dvh-7rem))]'
+              : 'bottom-22 lg:bottom-24 h-[min(520px,calc(100dvh-7rem))] sm:h-[min(540px,calc(100dvh-7rem))]'
           } ${
             isPinnedSidebarOpen
               ? 'right-4 sm:right-6 lg:right-[380px] xl:right-[400px]'
@@ -497,20 +531,20 @@ export default function QuickDock() {
         >
           
           {/* Header */}
-          <div className="relative bg-gradient-to-b from-[#ee2828] to-[#9f280a] text-white pt-5 pb-9 px-5 rounded-t-[28px] overflow-hidden shrink-0">
+          <div className="relative bg-gradient-to-b from-[#ee2828] to-[#9f280a] text-white pt-4 pb-8 px-5 rounded-t-[28px] overflow-hidden shrink-0">
             <div className="flex items-center justify-between relative z-10">
               <div className="flex items-center gap-3">
                 {/* Profile Avatar */}
-                <div className="relative w-11 h-11 rounded-full bg-white flex items-center justify-center shrink-0 shadow-sm border border-white/20">
-                  <User className="w-6 h-6 text-[#ee2828]" />
+                <div className="relative w-10 h-10 rounded-full bg-white flex items-center justify-center shrink-0 shadow-sm border border-white/20">
+                  <User className="w-5 h-5 text-[#ee2828]" />
                 </div>
                 <div className="text-left">
                   <h4 className="font-extrabold text-[15px] text-white leading-snug">
                     {isEn ? 'Support Staff' : 'Nhân viên hỗ trợ'}
                   </h4>
-                  <div className="flex items-center gap-1.5 mt-1">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                    <span className="text-[11px] text-emerald-400/90 font-semibold">
+                  <div className="flex items-center gap-1.5 mt-0.5">
+                    <span className="w-2 h-2 rounded-full bg-emerald-300 ring-2 ring-white/40 animate-pulse"></span>
+                    <span className="text-[11px] text-white/95 font-bold tracking-wide">
                       {isEn ? 'Online' : 'Trực tuyến'}
                     </span>
                   </div>
@@ -519,8 +553,10 @@ export default function QuickDock() {
               
               <div className="flex items-center gap-2.5">
                 <button 
+                  type="button"
+                  aria-label={isEn ? 'Close chat' : 'Đóng khung chat'}
                   onClick={() => setChatOpen(false)}
-                  className="text-white/80 hover:text-white transition-colors cursor-pointer"
+                  className="text-white/90 hover:text-white transition-colors cursor-pointer"
                 >
                   <X size={19} />
                 </button>
@@ -529,7 +565,7 @@ export default function QuickDock() {
 
             {/* Wave Divider */}
             <div className="absolute bottom-0 left-0 right-0 w-full overflow-hidden leading-none translate-y-[1px] select-none pointer-events-none">
-              <svg viewBox="0 0 1200 120" preserveAspectRatio="none" className="relative block w-full h-[22px]">
+              <svg viewBox="0 0 1200 120" preserveAspectRatio="none" className="relative block w-full h-[20px]">
                 <path 
                   d="M985.66,92.83C906.67,72,823.78,31,743.84,14.19c-82.26-17.34-168.06-16.33-250.45.39-57.84,11.73-114,31.07-172,41.86A600.21,600.21,0,0,1,0,27.35V120H1200V30.39C1122.56,69.57,1053.47,110.8,985.66,92.83Z" 
                   fill={
@@ -544,24 +580,24 @@ export default function QuickDock() {
 
           {/* ── Guest Details Form ────────────────────────────────── */}
           {showGuestForm ? (
-            <div className={`flex-1 p-6 flex flex-col justify-between overflow-y-auto custom-scrollbar ${
+            <div className={`flex-1 min-h-0 px-5 py-3.5 sm:p-5 flex flex-col overflow-y-auto custom-scrollbar ${
               isLight ? 'bg-white text-zinc-900' : 'bg-[#1a1513] text-white'
             }`}>
-              <div className="text-center pt-2">
-                <h3 className={`font-extrabold text-[17px] tracking-wide ${isLight ? 'text-zinc-900' : 'text-zinc-100'}`}>
+              <div className="text-center shrink-0">
+                <h3 className={`font-extrabold text-[15px] sm:text-[16px] tracking-wide ${isLight ? 'text-zinc-900' : 'text-zinc-100'}`}>
                   {isEn ? 'CONNECT WITH SUPPORT STAFF' : 'KẾT NỐI VỚI NHÂN VIÊN HỖ TRỢ'}
                 </h3>
-                <p className={`text-xs mt-1.5 leading-relaxed max-w-[280px] mx-auto font-medium ${isLight ? 'text-zinc-500' : 'text-zinc-400'}`}>
+                <p className={`text-xs mt-1 leading-relaxed max-w-[280px] mx-auto font-medium ${isLight ? 'text-zinc-500' : 'text-zinc-400'}`}>
                   {isEn
                     ? 'Please provide your details so our staff can assist you quickly!'
                     : 'Vui lòng cung cấp thông tin để nhân viên hỗ trợ bạn tốt nhất!'}
                 </p>
               </div>
 
-              <form onSubmit={handleGuestFormSubmit} className="space-y-4 my-5 flex-1 flex flex-col justify-center text-left">
+              <form onSubmit={handleGuestFormSubmit} className="space-y-3 mt-3.5 pb-1 text-left">
                 {/* Full name input */}
                 <div>
-                  <label className={`block text-xs font-bold mb-1.5 ${isLight ? 'text-zinc-700' : 'text-zinc-300'}`}>
+                  <label className={`block text-xs font-bold mb-1 ${isLight ? 'text-zinc-700' : 'text-zinc-300'}`}>
                     {isEn ? 'Full Name (*)' : 'Họ và tên (*)'}
                   </label>
                   <input
@@ -569,7 +605,7 @@ export default function QuickDock() {
                     value={guestName}
                     onChange={(e) => setGuestName(e.target.value)}
                     placeholder={isEn ? 'Enter your name' : 'Nhập họ tên'}
-                    className={`w-full border rounded-xl py-3 px-4 focus:outline-none transition-all text-sm font-semibold ${
+                    className={`w-full border rounded-xl py-2.5 px-3.5 focus:outline-none transition-all text-sm font-semibold ${
                       isLight
                         ? 'bg-zinc-50 text-zinc-900 border-zinc-200 focus:bg-white focus:border-[#d4a017] placeholder-zinc-400'
                         : 'bg-[#2a221f] text-white border-white/[0.08] focus:border-amber-500 placeholder-zinc-500 shadow-inner'
@@ -582,7 +618,7 @@ export default function QuickDock() {
 
                 {/* Phone number input */}
                 <div>
-                  <label className={`block text-xs font-bold mb-1.5 ${isLight ? 'text-zinc-700' : 'text-zinc-300'}`}>
+                  <label className={`block text-xs font-bold mb-1 ${isLight ? 'text-zinc-700' : 'text-zinc-300'}`}>
                     {isEn ? 'Phone Number (*)' : 'Số điện thoại (*)'}{' '}
                     <span className={`font-semibold text-[11px] ml-1 ${isLight ? 'text-[#b45309]' : 'text-[#ffc107]'}`}>
                       {isEn ? '(10 digits starting with 0)' : '(10 chữ số bắt đầu bằng 0)'}
@@ -593,7 +629,7 @@ export default function QuickDock() {
                     value={guestPhone}
                     onChange={(e) => setGuestPhone(e.target.value)}
                     placeholder={isEn ? 'Enter phone number' : 'Nhập số điện thoại'}
-                    className={`w-full border rounded-xl py-3 px-4 focus:outline-none transition-all text-sm font-semibold ${
+                    className={`w-full border rounded-xl py-2.5 px-3.5 focus:outline-none transition-all text-sm font-semibold ${
                       isLight
                         ? 'bg-zinc-50 text-zinc-900 border-zinc-200 focus:bg-white focus:border-[#d4a017] placeholder-zinc-400'
                         : 'bg-[#2a221f] text-white border-white/[0.08] focus:border-amber-500 placeholder-zinc-500 shadow-inner'
@@ -606,7 +642,7 @@ export default function QuickDock() {
 
                 {/* Delivery address input */}
                 <div>
-                  <label className={`block text-xs font-bold mb-1.5 ${isLight ? 'text-zinc-700' : 'text-zinc-300'}`}>
+                  <label className={`block text-xs font-bold mb-1 ${isLight ? 'text-zinc-700' : 'text-zinc-300'}`}>
                     {isEn ? 'Delivery Address (*)' : 'Địa chỉ giao hàng (*)'}
                   </label>
                   <input
@@ -614,7 +650,7 @@ export default function QuickDock() {
                     value={guestAddress}
                     onChange={(e) => setGuestAddress(e.target.value)}
                     placeholder={isEn ? 'Enter delivery address' : 'Nhập địa chỉ'}
-                    className={`w-full border rounded-xl py-3 px-4 focus:outline-none transition-all text-sm font-semibold ${
+                    className={`w-full border rounded-xl py-2.5 px-3.5 focus:outline-none transition-all text-sm font-semibold ${
                       isLight
                         ? 'bg-zinc-50 text-zinc-900 border-zinc-200 focus:bg-white focus:border-[#d4a017] placeholder-zinc-400'
                         : 'bg-[#2a221f] text-white border-white/[0.08] focus:border-amber-500 placeholder-zinc-500 shadow-inner'
@@ -627,7 +663,7 @@ export default function QuickDock() {
 
                 <button
                   type="submit"
-                  className="w-full bg-[#ffc107] hover:bg-[#ffb300] active:scale-95 text-zinc-950 font-black text-sm uppercase py-4 rounded-2xl shadow-lg transition-all tracking-wider mt-2.5 cursor-pointer"
+                  className="w-full shrink-0 bg-[#ffc107] hover:bg-[#ffb300] active:scale-95 text-zinc-950 font-black text-sm uppercase py-3 rounded-2xl shadow-lg transition-all tracking-wider mt-1 cursor-pointer"
                 >
                   {isEn ? 'Start Chat' : 'Bắt đầu chat'}
                 </button>

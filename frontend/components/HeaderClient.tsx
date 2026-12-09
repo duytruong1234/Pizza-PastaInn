@@ -26,16 +26,32 @@ export default function HeaderClient({ storeName }: { storeName: string }) {
     setIsMounted(true);
   }, []);
 
-  // Đóng dropdown khi click bên ngoài
+  // Đóng dropdown & menu mobile khi click ngoài, bấm Esc hoặc chuyển trang
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
         setShowDropdown(false);
       }
     };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowDropdown(false);
+        setMobileMenuOpen(false);
+      }
+    };
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, []);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setMobileMenuOpen(false);
+    setShowDropdown(false);
+  }, [pathname]);
 
   const handleLogout = () => {
     clearAuth();
@@ -48,23 +64,23 @@ export default function HeaderClient({ storeName }: { storeName: string }) {
   return (
     <header
       className={cn(
-        'sticky top-0 z-50 backdrop-blur-md transition-colors duration-300',
+        'sticky top-0 z-50 backdrop-blur-md transition-colors duration-300 border-b',
         isLight
-          ? 'bg-white/95 text-zinc-900 shadow-[0_4px_18px_rgba(0,0,0,0.08)]'
-          : 'bg-[#14110f] text-white shadow-[0_4px_24px_rgba(0,0,0,0.45)]'
+          ? 'bg-white/95 text-zinc-900 border-zinc-200/80 shadow-[0_4px_18px_rgba(0,0,0,0.08)]'
+          : 'bg-[#14110f] text-white border-white/[0.08] shadow-[0_4px_24px_rgba(0,0,0,0.45)]'
       )}
     >
-      <div className="relative w-full max-w-[1760px] mx-auto px-4 sm:px-8 lg:px-14 py-3.5 md:py-4 flex items-center justify-between gap-4">
+      <div className="relative w-full max-w-[1760px] mx-auto px-3 sm:px-8 lg:px-14 py-3 md:py-4 flex items-center justify-between gap-2 sm:gap-4">
         {/* Logo */}
         <Link
           href="/"
           title={storeName}
-          className="flex items-center shrink-0 transition-transform active:scale-95 rounded-lg overflow-hidden"
+          className="flex items-center shrink-0 transition-transform active:scale-95"
         >
           <img
-            src="/images/logo.png"
+            src={isLight ? '/images/logo-light.png?v=2' : '/images/logo.png?v=2'}
             alt="PizzaGenie Logo"
-            className="h-9 md:h-11 w-auto object-contain"
+            className="h-7 sm:h-9 md:h-11 max-w-[130px] sm:max-w-none w-auto object-contain"
           />
         </Link>
 
@@ -104,9 +120,9 @@ export default function HeaderClient({ storeName }: { storeName: string }) {
         </nav>
 
         {/* Right side actions */}
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-          {/* Language Switcher (Rectangular VI / EN Flags) */}
-          <div className="flex items-center gap-2 mr-0.5" role="group" aria-label={t('nav.lang_switch')}>
+        <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+          {/* Language Switcher (Desktop & Tablet; on Mobile < 640px shown inside Mobile Menu Drawer) */}
+          <div className="hidden sm:flex items-center gap-2 mr-0.5" role="group" aria-label={t('nav.lang_switch')}>
             {/* Vietnam Flag */}
             <button
               type="button"
@@ -154,12 +170,28 @@ export default function HeaderClient({ storeName }: { storeName: string }) {
             </button>
           </div>
 
-          {/* Theme Switcher Toggle */}
+          {/* Compact Theme Switcher (Mobile < 640px) */}
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label={theme === 'dark' ? t('nav.theme_light') : t('nav.theme_dark')}
+            title={theme === 'dark' ? t('nav.theme_light') : t('nav.theme_dark')}
+            className={cn(
+              'flex sm:hidden items-center justify-center w-9 h-9 rounded-full border transition-all active:scale-95 shadow-sm cursor-pointer',
+              isLight
+                ? 'bg-zinc-100 hover:bg-zinc-200/80 border-zinc-200 text-amber-600'
+                : 'bg-white/[0.06] hover:bg-white/[0.12] border-white/12 text-[#f5c043]'
+            )}
+          >
+            {theme === 'dark' ? <Sun size={16} strokeWidth={2.5} /> : <Moon size={16} strokeWidth={2.5} />}
+          </button>
+
+          {/* Theme Switcher Toggle (Tablet & Desktop >= 640px) */}
           <button
             type="button"
             onClick={toggleTheme}
             className={cn(
-              'group cursor-pointer h-10 md:h-11 rounded-full p-1.5 outline-none transition-all duration-300 border active:scale-95 shadow-sm flex items-center',
+              'hidden sm:flex group cursor-pointer h-10 md:h-11 rounded-full p-1.5 outline-none transition-all duration-300 border active:scale-95 shadow-sm items-center',
               isLight
                 ? 'bg-zinc-100 hover:bg-zinc-200/80 border-zinc-200'
                 : 'bg-white/[0.06] hover:bg-white/[0.12] border-white/12 hover:border-white/25'
@@ -214,7 +246,7 @@ export default function HeaderClient({ storeName }: { storeName: string }) {
                 title={user.username || 'Tài khoản'}
                 aria-label={user.username || 'Tài khoản'}
                 className={cn(
-                  'w-10 h-10 md:w-11 md:h-11 flex items-center justify-center rounded-full border transition-all duration-200 cursor-pointer select-none active:scale-95 shadow-sm',
+                  'w-9 h-9 sm:w-10 sm:h-10 md:w-11 md:h-11 flex items-center justify-center rounded-full border transition-all duration-200 cursor-pointer select-none active:scale-95 shadow-sm',
                   showDropdown
                     ? isLight
                       ? 'bg-zinc-200 border-[#d4a017] ring-2 ring-[#f5c043]/40'
@@ -294,13 +326,13 @@ export default function HeaderClient({ storeName }: { storeName: string }) {
               title={t('nav.login')}
               aria-label={t('nav.login')}
               className={cn(
-                'w-10 h-10 md:w-11 md:h-11 flex items-center justify-center rounded-full border transition-all active:scale-95 shadow-sm',
+                'w-9 h-9 sm:w-10 sm:h-10 md:w-11 md:h-11 flex items-center justify-center rounded-full border transition-all active:scale-95 shadow-sm',
                 isLight
                   ? 'bg-zinc-100 hover:bg-zinc-200/80 border-zinc-200 text-zinc-900'
                   : 'bg-white/[0.06] hover:bg-white/[0.12] border-white/12 hover:border-[#f5c043]/50 text-white'
               )}
             >
-              <User size={18} className={isLight ? 'text-[#ee2828]' : 'text-[#f5c043]'} />
+              <User size={17} className={isLight ? 'text-[#ee2828]' : 'text-[#f5c043]'} />
             </Link>
           )}
 
@@ -308,15 +340,17 @@ export default function HeaderClient({ storeName }: { storeName: string }) {
           <button
             type="button"
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+            aria-label="Menu"
+            aria-expanded={mobileMenuOpen}
             className={cn(
-              'flex lg:hidden items-center justify-center w-10 h-10 md:w-11 md:h-11 rounded-full border focus:outline-none transition-colors active:scale-95 cursor-pointer',
+              'flex lg:hidden items-center justify-center w-9 h-9 sm:w-10 sm:h-10 md:w-11 md:h-11 rounded-full border focus:outline-none transition-colors active:scale-95 cursor-pointer',
               isLight
                 ? 'bg-zinc-100 border-zinc-200 text-zinc-900'
                 : 'bg-white/[0.06] border-white/12 text-gray-200 hover:text-white'
             )}
             title="Menu"
           >
-            {mobileMenuOpen ? <X size={18} /> : <Menu size={18} />}
+            {mobileMenuOpen ? <X size={17} /> : <Menu size={17} />}
           </button>
         </div>
 
@@ -356,23 +390,50 @@ export default function HeaderClient({ storeName }: { storeName: string }) {
                 </Link>
               );
             })}
+
+            {/* Language Switcher inside Mobile Dropdown (< 640px) */}
+            <div className={cn(
+              'sm:hidden flex items-center justify-between pt-3 mt-1 border-t normal-case font-semibold text-xs',
+              isLight ? 'border-zinc-200 text-zinc-600' : 'border-white/10 text-zinc-300'
+            )}>
+              <span>{t('nav.lang_switch') || 'Ngôn ngữ'}</span>
+              <div className="flex items-center gap-2" role="group" aria-label={t('nav.lang_switch')}>
+                <button
+                  type="button"
+                  onClick={() => setLang('vi')}
+                  aria-label="Tiếng Việt"
+                  aria-pressed={lang === 'vi'}
+                  className={cn(
+                    'cursor-pointer px-2.5 py-1 rounded-full border text-xs font-bold transition-all',
+                    lang === 'vi'
+                      ? 'bg-[#f5c043] text-zinc-950 border-[#f5c043]'
+                      : isLight
+                        ? 'bg-zinc-100 text-zinc-700 border-zinc-200'
+                        : 'bg-white/5 text-white/80 border-white/10'
+                  )}
+                >
+                  VI
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLang('en')}
+                  aria-label="English"
+                  aria-pressed={lang === 'en'}
+                  className={cn(
+                    'cursor-pointer px-2.5 py-1 rounded-full border text-xs font-bold transition-all',
+                    lang === 'en'
+                      ? 'bg-[#f5c043] text-zinc-950 border-[#f5c043]'
+                      : isLight
+                        ? 'bg-zinc-100 text-zinc-700 border-zinc-200'
+                        : 'bg-white/5 text-white/80 border-white/10'
+                  )}
+                >
+                  EN
+                </button>
+              </div>
+            </div>
           </div>
         )}
-      </div>
-
-      {/* Dải cờ Ý sát mép dưới Header: xanh #009246, giữa (trắng ở dark / bạc viền rõ ở light), đỏ #CE2B37 */}
-      <div
-        aria-hidden="true"
-        className={cn(
-          'h-[5px] w-full flex',
-          isLight
-            ? 'border-y border-zinc-300'
-            : 'border-y border-black/30'
-        )}
-      >
-        <div className="flex-1 bg-[#009246]" />
-        <div className={cn('flex-1', isLight ? 'bg-zinc-200' : 'bg-[#ffffff]')} />
-        <div className="flex-1 bg-[#CE2B37]" />
       </div>
     </header>
   );

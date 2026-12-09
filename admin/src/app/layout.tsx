@@ -12,11 +12,11 @@ import { Providers } from "./providers";
 
 export const metadata: Metadata = {
   title: {
-    template: "%s | Pizza&PastaInn Admin",
-    default: "Pizza&PastaInn Admin",
+    template: "%s | Pizza Genie Admin",
+    default: "Pizza Genie Admin",
   },
   description:
-    "Pizza&PastaInn system management page — menu, orders, and customer management.",
+    "Pizza Genie system management page - menu, orders, and customer management.",
 };
 
 export default function RootLayout({ children }: PropsWithChildren) {

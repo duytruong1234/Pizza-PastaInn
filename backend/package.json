@@ -7,7 +7,10 @@
     "dev": "node node_modules/nodemon/bin/nodemon.js --watch src --ext ts --exec \"node node_modules/ts-node/dist/bin.js\" src/app.ts",
     "build": "node node_modules/prisma/build/index.js generate && node node_modules/typescript/bin/tsc",
     "start": "node dist/src/app.js",
-    "prisma-gen": "node node_modules/prisma/build/index.js generate"
+    "test": "node -r ./node_modules/ts-node/register/transpile-only --test tests/*.test.ts",
+    "prisma-gen": "node node_modules/prisma/build/index.js generate",
+    "seed:reviews": "node node_modules/ts-node/dist/bin.js prisma/seed_reviews.ts",
+    "sync:all": "node node_modules/ts-node/dist/bin.js prisma/sync_and_seed_all.ts"
   },
   "keywords": [],
   "author": "",

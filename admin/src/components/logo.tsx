@@ -1,38 +1,32 @@
-// Logo Pizza&PastaInn
+// Logo Pizza Genie (đồng bộ nhận diện với Website Khách hàng, không nền đen)
 import { cn } from "@/lib/utils";
 
 export function Logo({ isCollapsed }: { isCollapsed?: boolean }) {
+  const imgStyle = {
+    height: isCollapsed ? "26px" : "40px",
+    width: "auto",
+    maxWidth: isCollapsed ? "44px" : "180px",
+    objectFit: "contain" as const,
+  };
+
   return (
-    <div className={cn("flex items-center transition-all duration-300", !isCollapsed && "gap-3")}>
-      {/* Logo with dark text for Light Mode */}
+    <div
+      className={cn(
+        "flex items-center transition-all duration-300",
+        isCollapsed ? "mx-auto w-[46px] justify-center" : "shrink-0"
+      )}
+    >
       <img
-        src="/images/logo-dark-text.png"
-        alt="Pizza & Pasta Inn Logo"
-        style={{
-          height: isCollapsed ? "34px" : "40px",
-          width: "auto",
-          maxWidth: isCollapsed ? "44px" : "180px",
-          objectFit: "contain",
-        }}
-        className={cn(
-          "transition-all duration-300 dark:hidden",
-          isCollapsed ? "mx-auto rounded-lg" : ""
-        )}
+        src="/images/logo-light.png?v=2"
+        alt="PizzaGenie Logo"
+        style={imgStyle}
+        className="block dark:hidden transition-all duration-300"
       />
-      {/* Logo with white text for Dark Mode */}
       <img
-        src="/images/logo.png"
-        alt="Pizza & Pasta Inn Logo"
-        style={{
-          height: isCollapsed ? "34px" : "40px",
-          width: "auto",
-          maxWidth: isCollapsed ? "44px" : "180px",
-          objectFit: "contain",
-        }}
-        className={cn(
-          "transition-all duration-300 hidden dark:block",
-          isCollapsed ? "mx-auto rounded-lg" : ""
-        )}
+        src="/images/logo.png?v=2"
+        alt="PizzaGenie Logo"
+        style={imgStyle}
+        className="hidden dark:block transition-all duration-300"
       />
     </div>
   );

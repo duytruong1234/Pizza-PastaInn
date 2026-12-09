@@ -1,21 +1,15 @@
 import type { Metadata } from "next";
-import { Inter } from "next/font/google";
 import "./globals.css";
 
-const inter = Inter({
-  subsets: ["latin", "vietnamese"],
-  variable: "--font-inter",
-  display: "swap",
-});
-
 export const metadata: Metadata = {
-  title: "Pizza & Pasta Inn — Thực đơn Pizza & Mì Ý chuẩn vị",
-  description: "Đặt bánh Pizza nướng củi, Mì Ý, Gratin và Combo giao nhanh tận nơi tại Pizza & Pasta Inn.",
+  title: "Pizza Genie — Thực đơn Pizza & Mì Ý chuẩn vị",
+  description: "Đặt bánh Pizza nướng củi, Mì Ý, Gratin và Combo giao nhanh tận nơi tại Pizza Genie.",
 };
 
 import { UIProvider } from "@/components/UIProvider";
 import QuickDock from "@/components/QuickDock";
-import SmartQuizModal from "@/components/SmartQuizModal";
+import SiteBackground from "@/components/SiteBackground";
+import ModalScrollLock from "@/components/ModalScrollLock";
 
 export default function RootLayout({
   children,
@@ -26,13 +20,14 @@ export default function RootLayout({
     <html
       lang="vi"
       suppressHydrationWarning
-      className={`${inter.variable} dark h-full antialiased`}
+      className="dark h-full antialiased"
     >
       <body className="min-h-full flex flex-col font-sans overflow-x-hidden">
         <UIProvider>
+          <ModalScrollLock />
+          <SiteBackground />
           {children}
           <QuickDock />
-          <SmartQuizModal />
         </UIProvider>
       </body>
     </html>

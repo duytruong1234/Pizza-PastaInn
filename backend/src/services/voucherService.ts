@@ -18,45 +18,8 @@ export interface VoucherItem {
   is_active: boolean;
 }
 
-export interface LoyaltyRedemptionRecord {
-  order_id: number;
-  user_id: number;
-  points_used: number;
-  discount_amount: number;
-  created_at: string;
-}
-
-export interface LoyaltyAdjustmentRecord {
-  adjustment_id: number;
-  user_id: number;
-  points_delta: number;
-  reason: string;
-  created_at: string;
-}
-
-export interface LoyaltyConfig {
-  is_enabled: boolean;
-  spend_per_point: number;
-  point_value_vnd: number;
-  silver_threshold: number;
-  gold_threshold: number;
-  diamond_threshold: number;
-}
-
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const VOUCHERS_FILE = path.join(DATA_DIR, 'vouchers.json');
-const LOYALTY_FILE = path.join(DATA_DIR, 'loyalty_redemptions.json');
-const LOYALTY_ADJUSTMENTS_FILE = path.join(DATA_DIR, 'loyalty_adjustments.json');
-const LOYALTY_CONFIG_FILE = path.join(DATA_DIR, 'loyalty_config.json');
-
-const DEFAULT_LOYALTY_CONFIG: LoyaltyConfig = {
-  is_enabled: true,
-  spend_per_point: 10000,
-  point_value_vnd: 1000,
-  silver_threshold: 50,
-  gold_threshold: 150,
-  diamond_threshold: 300,
-};
 
 const DEFAULT_VOUCHERS: VoucherItem[] = [
   {
@@ -136,36 +99,181 @@ const DEFAULT_VOUCHERS: VoucherItem[] = [
   },
 ];
 
-function ensureDataDir() {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+function readLegacyJson<T>(filePath: string, fallback: T): T {
+  try {
+    if (fs.existsSync(filePath)) {
+      const raw = fs.readFileSync(filePath, 'utf-8');
+      return JSON.parse(raw) as T;
+    }
+  } catch {
+    // Bỏ qua file JSON cũ hỏng
   }
+  return fallback;
 }
 
+/**
+ * Pure helper tính giảm giá từ voucher (dùng chung cho runtime và unit tests).
+ */
+export function evaluateVoucherDiscount(
+  voucher: VoucherItem | null | undefined,
+  subtotal: number,
+  shippingFee = 0,
+  now = new Date()
+): {
+  valid: boolean;
+  message: string;
+  voucher?: VoucherItem;
+  discount_amount: number;
+} {
+  if (!voucher || !voucher.is_active) {
+    return { valid: false, message: 'Mã giảm giá không tồn tại hoặc đã ngừng áp dụng', discount_amount: 0 };
+  }
+
+  const start = new Date(`${voucher.start_date}T00:00:00`);
+  const end = new Date(`${voucher.end_date}T23:59:59`);
+  if (!isNaN(start.getTime()) && now < start) {
+    return { valid: false, message: 'Mã giảm giá chưa đến thời gian áp dụng', discount_amount: 0 };
+  }
+  if (!isNaN(end.getTime()) && now > end) {
+    return { valid: false, message: 'Mã giảm giá đã hết hạn', discount_amount: 0 };
+  }
+  if (voucher.usage_limit > 0 && voucher.used_count >= voucher.usage_limit) {
+    return { valid: false, message: 'Mã giảm giá đã hết lượt sử dụng', discount_amount: 0 };
+  }
+  if (subtotal < voucher.min_order_value) {
+    return {
+      valid: false,
+      message: `Đơn hàng tối thiểu ${voucher.min_order_value.toLocaleString('vi-VN')}đ để dùng mã ${voucher.code}`,
+      discount_amount: 0,
+    };
+  }
+
+  let discount = 0;
+  if (voucher.discount_type === 'percent') {
+    discount = Math.round((subtotal * voucher.discount_value) / 100);
+    if (voucher.max_discount && voucher.max_discount > 0) {
+      discount = Math.min(discount, voucher.max_discount);
+    }
+  } else {
+    discount = voucher.discount_value;
+  }
+
+  const maxAllowed = Math.max(0, subtotal + shippingFee);
+  discount = Math.max(0, Math.min(discount, maxAllowed));
+
+  return {
+    valid: true,
+    message: `Áp dụng mã ${voucher.code} thành công (-${discount.toLocaleString('vi-VN')}đ)`,
+    voucher,
+    discount_amount: discount,
+  };
+}
+
+let initPromise: Promise<void> | null = null;
+let initialized = false;
+
 export class VoucherService {
-  static loadVouchers(): VoucherItem[] {
-    ensureDataDir();
-    if (!fs.existsSync(VOUCHERS_FILE)) {
-      fs.writeFileSync(VOUCHERS_FILE, JSON.stringify(DEFAULT_VOUCHERS, null, 2), 'utf-8');
-      return [...DEFAULT_VOUCHERS];
-    }
-    try {
-      const raw = fs.readFileSync(VOUCHERS_FILE, 'utf-8');
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [...DEFAULT_VOUCHERS];
-    } catch {
-      return [...DEFAULT_VOUCHERS];
-    }
+  /**
+   * Khởi tạo bảng PostgreSQL cho Voucher một lần duy nhất
+   * và tự động di trú dữ liệu từ file backend/data/vouchers.json cũ (nếu bảng còn trống).
+   */
+  static async ensureInitialized(): Promise<void> {
+    if (initialized) return;
+    if (initPromise) return initPromise;
+
+    initPromise = (async () => {
+      await prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS vouchers (
+          voucher_id SERIAL PRIMARY KEY,
+          code VARCHAR(50) UNIQUE NOT NULL,
+          title VARCHAR(200) NOT NULL DEFAULT '',
+          description TEXT NOT NULL DEFAULT '',
+          discount_type VARCHAR(20) NOT NULL DEFAULT 'fixed',
+          discount_value INTEGER NOT NULL DEFAULT 0,
+          min_order_value INTEGER NOT NULL DEFAULT 0,
+          max_discount INTEGER,
+          start_date VARCHAR(20) NOT NULL DEFAULT '2025-01-01',
+          end_date VARCHAR(20) NOT NULL DEFAULT '2027-12-31',
+          usage_limit INTEGER NOT NULL DEFAULT 100,
+          used_count INTEGER NOT NULL DEFAULT 0,
+          is_active BOOLEAN NOT NULL DEFAULT true,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );
+      `);
+
+      // Di trú Vouchers từ file JSON cũ nếu bảng còn trống
+      const vCount = await prisma.$queryRawUnsafe<Array<{ cnt: number }>>(
+        `SELECT COUNT(*)::int AS cnt FROM vouchers`
+      );
+      if (Number(vCount?.[0]?.cnt || 0) === 0) {
+        const legacyVouchers = readLegacyJson<VoucherItem[]>(VOUCHERS_FILE, DEFAULT_VOUCHERS);
+        const seedList = Array.isArray(legacyVouchers) && legacyVouchers.length > 0 ? legacyVouchers : DEFAULT_VOUCHERS;
+        for (const v of seedList) {
+          await prisma.$executeRawUnsafe(
+            `
+            INSERT INTO vouchers (
+              code, title, description, discount_type, discount_value,
+              min_order_value, max_discount, start_date, end_date,
+              usage_limit, used_count, is_active
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+            ON CONFLICT (code) DO NOTHING
+            `,
+            String(v.code || '').trim().toUpperCase(),
+            String(v.title || ''),
+            String(v.description || ''),
+            v.discount_type === 'percent' ? 'percent' : 'fixed',
+            Number(v.discount_value) || 0,
+            Number(v.min_order_value) || 0,
+            v.max_discount != null ? Number(v.max_discount) : null,
+            String(v.start_date || '2025-01-01'),
+            String(v.end_date || '2027-12-31'),
+            Number(v.usage_limit) || 100,
+            Number(v.used_count) || 0,
+            v.is_active !== false
+          );
+        }
+      }
+
+      initialized = true;
+    })().catch((err) => {
+      initPromise = null;
+      throw err;
+    });
+
+    return initPromise;
   }
 
-  static saveVouchers(vouchers: VoucherItem[]) {
-    ensureDataDir();
-    fs.writeFileSync(VOUCHERS_FILE, JSON.stringify(vouchers, null, 2), 'utf-8');
+  private static mapVoucherRow(row: any): VoucherItem {
+    return {
+      voucher_id: Number(row.voucher_id),
+      code: String(row.code),
+      title: String(row.title || ''),
+      description: String(row.description || ''),
+      discount_type: row.discount_type === 'percent' ? 'percent' : 'fixed',
+      discount_value: Number(row.discount_value) || 0,
+      min_order_value: Number(row.min_order_value) || 0,
+      max_discount: row.max_discount != null ? Number(row.max_discount) : null,
+      start_date: String(row.start_date || '2025-01-01'),
+      end_date: String(row.end_date || '2027-12-31'),
+      usage_limit: Number(row.usage_limit) || 0,
+      used_count: Number(row.used_count) || 0,
+      is_active: Boolean(row.is_active),
+    };
   }
 
-  static listActiveVouchers(): VoucherItem[] {
+  static async loadVouchers(): Promise<VoucherItem[]> {
+    await this.ensureInitialized();
+    const rows = await prisma.$queryRawUnsafe<any[]>(
+      `SELECT * FROM vouchers ORDER BY voucher_id DESC`
+    );
+    return rows.map((r) => this.mapVoucherRow(r));
+  }
+
+  static async listActiveVouchers(): Promise<VoucherItem[]> {
+    const vouchers = await this.loadVouchers();
     const now = new Date();
-    return VoucherService.loadVouchers().filter((v) => {
+    return vouchers.filter((v) => {
       if (!v.is_active) return false;
       if (v.usage_limit > 0 && v.used_count >= v.usage_limit) return false;
       const end = new Date(`${v.end_date}T23:59:59`);
@@ -174,535 +282,157 @@ export class VoucherService {
     });
   }
 
-  static validateVoucher(code: string, subtotal: number, shippingFee = 0): {
+  static async validateVoucher(
+    code: string,
+    subtotal: number,
+    shippingFee = 0
+  ): Promise<{
     valid: boolean;
     message: string;
     voucher?: VoucherItem;
     discount_amount: number;
-  } {
+  }> {
     const cleanCode = (code || '').trim().toUpperCase();
     if (!cleanCode) {
       return { valid: false, message: 'Vui lòng nhập mã giảm giá', discount_amount: 0 };
     }
 
-    const vouchers = VoucherService.loadVouchers();
-    const voucher = vouchers.find((v) => v.code.toUpperCase() === cleanCode);
-    if (!voucher || !voucher.is_active) {
-      return { valid: false, message: 'Mã giảm giá không tồn tại hoặc đã ngừng áp dụng', discount_amount: 0 };
-    }
-
-    const now = new Date();
-    const start = new Date(`${voucher.start_date}T00:00:00`);
-    const end = new Date(`${voucher.end_date}T23:59:59`);
-    if (!isNaN(start.getTime()) && now < start) {
-      return { valid: false, message: 'Mã giảm giá chưa đến thời gian áp dụng', discount_amount: 0 };
-    }
-    if (!isNaN(end.getTime()) && now > end) {
-      return { valid: false, message: 'Mã giảm giá đã hết hạn', discount_amount: 0 };
-    }
-    if (voucher.usage_limit > 0 && voucher.used_count >= voucher.usage_limit) {
-      return { valid: false, message: 'Mã giảm giá đã hết lượt sử dụng', discount_amount: 0 };
-    }
-    if (subtotal < voucher.min_order_value) {
-      return {
-        valid: false,
-        message: `Đơn hàng tối thiểu ${voucher.min_order_value.toLocaleString('vi-VN')}đ để dùng mã ${voucher.code}`,
-        discount_amount: 0,
-      };
-    }
-
-    let discount = 0;
-    if (voucher.discount_type === 'percent') {
-      discount = Math.round((subtotal * voucher.discount_value) / 100);
-      if (voucher.max_discount && voucher.max_discount > 0) {
-        discount = Math.min(discount, voucher.max_discount);
-      }
-    } else {
-      discount = voucher.discount_value;
-    }
-
-    const maxAllowed = subtotal + shippingFee;
-    discount = Math.max(0, Math.min(discount, maxAllowed));
-
-    return {
-      valid: true,
-      message: `Áp dụng mã ${voucher.code} thành công (-${discount.toLocaleString('vi-VN')}đ)`,
-      voucher,
-      discount_amount: discount,
-    };
+    await this.ensureInitialized();
+    const rows = await prisma.$queryRawUnsafe<any[]>(
+      `SELECT * FROM vouchers WHERE UPPER(code) = $1 LIMIT 1`,
+      cleanCode
+    );
+    const voucher = rows[0] ? this.mapVoucherRow(rows[0]) : null;
+    return evaluateVoucherDiscount(voucher, subtotal, shippingFee);
   }
 
-  static incrementVoucherUsage(code: string) {
+  /**
+   * Tăng lượt sử dụng voucher nguyên tử trong PostgreSQL (chống race condition vượt usage_limit).
+   */
+  static async incrementVoucherUsage(code: string): Promise<boolean> {
     const cleanCode = (code || '').trim().toUpperCase();
-    if (!cleanCode) return;
-    const vouchers = VoucherService.loadVouchers();
-    const idx = vouchers.findIndex((v) => v.code.toUpperCase() === cleanCode);
-    if (idx !== -1) {
-      vouchers[idx].used_count = (vouchers[idx].used_count || 0) + 1;
-      VoucherService.saveVouchers(vouchers);
-    }
+    if (!cleanCode) return false;
+    await this.ensureInitialized();
+    const affected = await prisma.$executeRawUnsafe(
+      `
+      UPDATE vouchers
+      SET used_count = used_count + 1
+      WHERE UPPER(code) = $1
+        AND is_active = true
+        AND (usage_limit <= 0 OR used_count < usage_limit)
+      `,
+      cleanCode
+    );
+    return Number(affected) > 0;
   }
 
-  static createVoucher(payload: Partial<VoucherItem>): VoucherItem {
-    const vouchers = VoucherService.loadVouchers();
+  static async createVoucher(payload: Partial<VoucherItem>): Promise<VoucherItem> {
+    await this.ensureInitialized();
     const code = (payload.code || '').trim().toUpperCase();
     if (!code) {
       throw new Error('Mã giảm giá không được để trống');
     }
-    if (vouchers.some((v) => v.code.toUpperCase() === code)) {
+
+    const existing = await prisma.$queryRawUnsafe<Array<{ voucher_id: number }>>(
+      `SELECT voucher_id FROM vouchers WHERE UPPER(code) = $1 LIMIT 1`,
+      code
+    );
+    if (existing.length > 0) {
       throw new Error(`Mã ${code} đã tồn tại`);
     }
-    const nextId = vouchers.reduce((max, v) => Math.max(max, v.voucher_id), 0) + 1;
-    const newItem: VoucherItem = {
-      voucher_id: nextId,
+
+    const rows = await prisma.$queryRawUnsafe<any[]>(
+      `
+      INSERT INTO vouchers (
+        code, title, description, discount_type, discount_value,
+        min_order_value, max_discount, start_date, end_date,
+        usage_limit, used_count, is_active
+      )
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 0, $11)
+      RETURNING *
+      `,
       code,
-      title: payload.title || `Ưu đãi ${code}`,
-      description: payload.description || '',
-      discount_type: payload.discount_type === 'percent' ? 'percent' : 'fixed',
-      discount_value: Number(payload.discount_value) || 0,
-      min_order_value: Number(payload.min_order_value) || 0,
-      max_discount: payload.max_discount != null ? Number(payload.max_discount) : null,
-      start_date: payload.start_date || new Date().toISOString().slice(0, 10),
-      end_date: payload.end_date || '2027-12-31',
-      usage_limit: Number(payload.usage_limit) || 100,
-      used_count: 0,
-      is_active: payload.is_active !== false,
-    };
-    vouchers.unshift(newItem);
-    VoucherService.saveVouchers(vouchers);
-    return newItem;
+      payload.title || `Ưu đãi ${code}`,
+      payload.description || '',
+      payload.discount_type === 'percent' ? 'percent' : 'fixed',
+      Math.max(0, Number(payload.discount_value) || 0),
+      Math.max(0, Number(payload.min_order_value) || 0),
+      payload.max_discount != null ? Math.max(0, Number(payload.max_discount)) : null,
+      payload.start_date || new Date().toISOString().slice(0, 10),
+      payload.end_date || '2027-12-31',
+      Math.max(0, Number(payload.usage_limit) || 100),
+      payload.is_active !== false
+    );
+    return this.mapVoucherRow(rows[0]);
   }
 
-  static updateVoucher(voucherId: number, payload: Partial<VoucherItem>): VoucherItem {
-    const vouchers = VoucherService.loadVouchers();
-    const idx = vouchers.findIndex((v) => v.voucher_id === voucherId);
-    if (idx === -1) {
+  static async updateVoucher(voucherId: number, payload: Partial<VoucherItem>): Promise<VoucherItem> {
+    await this.ensureInitialized();
+    const currentRows = await prisma.$queryRawUnsafe<any[]>(
+      `SELECT * FROM vouchers WHERE voucher_id = $1 LIMIT 1`,
+      voucherId
+    );
+    if (!currentRows[0]) {
       throw new Error('Không tìm thấy mã giảm giá');
     }
-    const current = vouchers[idx];
+    const current = this.mapVoucherRow(currentRows[0]);
     const updatedCode = payload.code ? payload.code.trim().toUpperCase() : current.code;
-    if (
-      updatedCode !== current.code &&
-      vouchers.some((v) => v.voucher_id !== voucherId && v.code.toUpperCase() === updatedCode)
-    ) {
-      throw new Error(`Mã ${updatedCode} đã tồn tại`);
-    }
 
-    const updated: VoucherItem = {
-      ...current,
-      code: updatedCode,
-      title: payload.title !== undefined ? payload.title : current.title,
-      description: payload.description !== undefined ? payload.description : current.description,
-      discount_type:
-        payload.discount_type !== undefined
-          ? payload.discount_type === 'percent'
-            ? 'percent'
-            : 'fixed'
-          : current.discount_type,
-      discount_value:
-        payload.discount_value !== undefined ? Number(payload.discount_value) : current.discount_value,
-      min_order_value:
-        payload.min_order_value !== undefined ? Number(payload.min_order_value) : current.min_order_value,
-      max_discount:
-        payload.max_discount !== undefined
-          ? payload.max_discount != null
-            ? Number(payload.max_discount)
-            : null
-          : current.max_discount,
-      start_date: payload.start_date !== undefined ? payload.start_date : current.start_date,
-      end_date: payload.end_date !== undefined ? payload.end_date : current.end_date,
-      usage_limit: payload.usage_limit !== undefined ? Number(payload.usage_limit) : current.usage_limit,
-      is_active: payload.is_active !== undefined ? Boolean(payload.is_active) : current.is_active,
-    };
-
-    vouchers[idx] = updated;
-    VoucherService.saveVouchers(vouchers);
-    return updated;
-  }
-
-  static deleteVoucher(voucherId: number) {
-    const vouchers = VoucherService.loadVouchers();
-    const filtered = vouchers.filter((v) => v.voucher_id !== voucherId);
-    VoucherService.saveVouchers(filtered);
-  }
-
-  // ── Loyalty Points & Membership Tiers ──────────────────────────────────────
-
-  static loadLoyaltyConfig(): LoyaltyConfig {
-    ensureDataDir();
-    if (!fs.existsSync(LOYALTY_CONFIG_FILE)) {
-      fs.writeFileSync(LOYALTY_CONFIG_FILE, JSON.stringify(DEFAULT_LOYALTY_CONFIG, null, 2), 'utf-8');
-      return { ...DEFAULT_LOYALTY_CONFIG };
-    }
-    try {
-      const raw = fs.readFileSync(LOYALTY_CONFIG_FILE, 'utf-8');
-      const parsed = JSON.parse(raw);
-      return {
-        is_enabled: parsed?.is_enabled !== false,
-        spend_per_point: Math.max(1000, Number(parsed?.spend_per_point) || DEFAULT_LOYALTY_CONFIG.spend_per_point),
-        point_value_vnd: Math.max(100, Number(parsed?.point_value_vnd) || DEFAULT_LOYALTY_CONFIG.point_value_vnd),
-        silver_threshold: Math.max(1, Number(parsed?.silver_threshold) || DEFAULT_LOYALTY_CONFIG.silver_threshold),
-        gold_threshold: Math.max(2, Number(parsed?.gold_threshold) || DEFAULT_LOYALTY_CONFIG.gold_threshold),
-        diamond_threshold: Math.max(3, Number(parsed?.diamond_threshold) || DEFAULT_LOYALTY_CONFIG.diamond_threshold),
-      };
-    } catch {
-      return { ...DEFAULT_LOYALTY_CONFIG };
-    }
-  }
-
-  static updateLoyaltyConfig(payload: Partial<LoyaltyConfig>): LoyaltyConfig {
-    const current = VoucherService.loadLoyaltyConfig();
-    const updated: LoyaltyConfig = {
-      is_enabled: payload.is_enabled !== undefined ? Boolean(payload.is_enabled) : current.is_enabled,
-      spend_per_point:
-        payload.spend_per_point !== undefined
-          ? Math.max(1000, Number(payload.spend_per_point) || 10000)
-          : current.spend_per_point,
-      point_value_vnd:
-        payload.point_value_vnd !== undefined
-          ? Math.max(100, Number(payload.point_value_vnd) || 1000)
-          : current.point_value_vnd,
-      silver_threshold:
-        payload.silver_threshold !== undefined
-          ? Math.max(1, Number(payload.silver_threshold) || 50)
-          : current.silver_threshold,
-      gold_threshold:
-        payload.gold_threshold !== undefined
-          ? Math.max(2, Number(payload.gold_threshold) || 150)
-          : current.gold_threshold,
-      diamond_threshold:
-        payload.diamond_threshold !== undefined
-          ? Math.max(3, Number(payload.diamond_threshold) || 300)
-          : current.diamond_threshold,
-    };
-    ensureDataDir();
-    fs.writeFileSync(LOYALTY_CONFIG_FILE, JSON.stringify(updated, null, 2), 'utf-8');
-    return updated;
-  }
-
-  static loadLoyaltyAdjustments(): LoyaltyAdjustmentRecord[] {
-    ensureDataDir();
-    if (!fs.existsSync(LOYALTY_ADJUSTMENTS_FILE)) {
-      fs.writeFileSync(LOYALTY_ADJUSTMENTS_FILE, JSON.stringify([], null, 2), 'utf-8');
-      return [];
-    }
-    try {
-      const raw = fs.readFileSync(LOYALTY_ADJUSTMENTS_FILE, 'utf-8');
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  }
-
-  static adjustUserPoints(userId: number, pointsDelta: number, reason: string): LoyaltyAdjustmentRecord {
-    const uid = Number(userId);
-    const delta = Math.trunc(Number(pointsDelta));
-    if (!uid || isNaN(uid)) {
-      throw new Error('Khách hàng không hợp lệ');
-    }
-    if (!delta || isNaN(delta)) {
-      throw new Error('Số điểm điều chỉnh phải khác 0');
-    }
-    const list = VoucherService.loadLoyaltyAdjustments();
-    const nextId = list.reduce((max, item) => Math.max(max, item.adjustment_id || 0), 0) + 1;
-    const record: LoyaltyAdjustmentRecord = {
-      adjustment_id: nextId,
-      user_id: uid,
-      points_delta: delta,
-      reason: (reason || '').trim() || (delta > 0 ? 'Cộng điểm thưởng từ Quản trị viên' : 'Điều chỉnh giảm điểm'),
-      created_at: new Date().toISOString(),
-    };
-    list.push(record);
-    ensureDataDir();
-    fs.writeFileSync(LOYALTY_ADJUSTMENTS_FILE, JSON.stringify(list, null, 2), 'utf-8');
-    return record;
-  }
-
-  static deleteLoyaltyAdjustment(adjustmentId: number) {
-    ensureDataDir();
-    const list = VoucherService.loadLoyaltyAdjustments();
-    const filtered = list.filter((a) => a.adjustment_id !== adjustmentId);
-    fs.writeFileSync(LOYALTY_ADJUSTMENTS_FILE, JSON.stringify(filtered, null, 2), 'utf-8');
-  }
-
-  static loadLoyaltyRedemptions(): LoyaltyRedemptionRecord[] {
-    ensureDataDir();
-    if (!fs.existsSync(LOYALTY_FILE)) {
-      fs.writeFileSync(LOYALTY_FILE, JSON.stringify([], null, 2), 'utf-8');
-      return [];
-    }
-    try {
-      const raw = fs.readFileSync(LOYALTY_FILE, 'utf-8');
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  }
-
-  static saveLoyaltyRedemption(record: LoyaltyRedemptionRecord) {
-    ensureDataDir();
-    const list = VoucherService.loadLoyaltyRedemptions();
-    list.push(record);
-    fs.writeFileSync(LOYALTY_FILE, JSON.stringify(list, null, 2), 'utf-8');
-  }
-
-  static refundOrderRedemption(orderId: number) {
-    ensureDataDir();
-    const list = VoucherService.loadLoyaltyRedemptions();
-    const filtered = list.filter((r) => r.order_id !== orderId);
-    if (filtered.length !== list.length) {
-      fs.writeFileSync(LOYALTY_FILE, JSON.stringify(filtered, null, 2), 'utf-8');
-    }
-  }
-
-  private static computeTierInfo(earnedPoints: number, config: LoyaltyConfig) {
-    let tierKey: 'bronze' | 'silver' | 'gold' | 'diamond' = 'bronze';
-    let tierName = 'Hạng Đồng (Bronze)';
-    let nextTierName: string | null = 'Hạng Bạc (Silver)';
-    let pointsToNextTier = Math.max(0, config.silver_threshold - earnedPoints);
-    let tierBenefit = `Tích 1 điểm cho mỗi ${config.spend_per_point.toLocaleString('vi-VN')}đ chi tiêu (1 điểm = ${config.point_value_vnd.toLocaleString('vi-VN')}đ)`;
-
-    if (earnedPoints >= config.diamond_threshold) {
-      tierKey = 'diamond';
-      tierName = 'Hạng Kim Cương (Diamond)';
-      nextTierName = null;
-      pointsToNextTier = 0;
-      tierBenefit = 'Thành viên VIP cao cấp • Đổi điểm trực tiếp & ưu tiên xử lý đơn hàng';
-    } else if (earnedPoints >= config.gold_threshold) {
-      tierKey = 'gold';
-      tierName = 'Hạng Vàng (Gold)';
-      nextTierName = 'Hạng Kim Cương (Diamond)';
-      pointsToNextTier = Math.max(0, config.diamond_threshold - earnedPoints);
-      tierBenefit = 'Thành viên Vàng • Đổi điểm giảm giá trực tiếp khi thanh toán';
-    } else if (earnedPoints >= config.silver_threshold) {
-      tierKey = 'silver';
-      tierName = 'Hạng Bạc (Silver)';
-      nextTierName = 'Hạng Vàng (Gold)';
-      pointsToNextTier = Math.max(0, config.gold_threshold - earnedPoints);
-      tierBenefit = 'Thành viên Bạc • Đổi điểm giảm giá trực tiếp khi thanh toán';
-    }
-
-    return {
-      tierKey,
-      tierName,
-      nextTierName,
-      pointsToNextTier,
-      tierBenefit,
-    };
-  }
-
-  static async getUserLoyaltySummary(userId: number) {
-    const config = VoucherService.loadLoyaltyConfig();
-    const completedOrders = await prisma.order.findMany({
-      where: {
-        user_id: userId,
-        order_status: 'completed',
-      },
-      select: {
-        order_id: true,
-        total_order: true,
-        created_at: true,
-      },
-      orderBy: { created_at: 'desc' },
-    });
-
-    const totalSpent = completedOrders.reduce((sum, o) => sum + (o.total_order || 0), 0);
-    const orderPoints = Math.floor(totalSpent / config.spend_per_point);
-
-    const adjustments = VoucherService.loadLoyaltyAdjustments().filter((a) => a.user_id === userId);
-    const bonusPoints = adjustments.reduce((sum, a) => sum + (a.points_delta || 0), 0);
-    const earnedPoints = Math.max(0, orderPoints + bonusPoints);
-
-    const redemptions = VoucherService.loadLoyaltyRedemptions().filter((r) => r.user_id === userId);
-    const redeemedPoints = redemptions.reduce((sum, r) => sum + (r.points_used || 0), 0);
-    const availablePoints = config.is_enabled ? Math.max(0, earnedPoints - redeemedPoints) : 0;
-
-    const { tierKey, tierName, nextTierName, pointsToNextTier, tierBenefit } =
-      VoucherService.computeTierInfo(earnedPoints, config);
-
-    return {
-      user_id: userId,
-      is_enabled: config.is_enabled,
-      spend_per_point: config.spend_per_point,
-      completed_orders_count: completedOrders.length,
-      total_spent: totalSpent,
-      order_points: orderPoints,
-      bonus_points: bonusPoints,
-      earned_points: earnedPoints,
-      redeemed_points: redeemedPoints,
-      available_points: availablePoints,
-      point_value_vnd: config.point_value_vnd,
-      max_redeemable_vnd: availablePoints * config.point_value_vnd,
-      tier_key: tierKey,
-      tier_name: tierName,
-      next_tier_name: nextTierName,
-      points_to_next_tier: pointsToNextTier,
-      amount_to_next_tier: pointsToNextTier * config.spend_per_point,
-      tier_benefit: tierBenefit,
-      recent_history: completedOrders.slice(0, 10).map((o) => ({
-        order_id: o.order_id,
-        total_order: o.total_order || 0,
-        points_earned: Math.floor((o.total_order || 0) / config.spend_per_point),
-        created_at: o.created_at,
-      })),
-      redemptions: redemptions.slice(-10).reverse(),
-      adjustments: adjustments.slice(-10).reverse(),
-    };
-  }
-
-  static async getAdminLoyaltyOverview() {
-    const config = VoucherService.loadLoyaltyConfig();
-    const allRedemptions = VoucherService.loadLoyaltyRedemptions();
-    const allAdjustments = VoucherService.loadLoyaltyAdjustments();
-
-    const users = await prisma.user.findMany({
-      select: {
-        user_id: true,
-        username: true,
-        email: true,
-        phone: true,
-        role: true,
-        created_at: true,
-        orders: {
-          where: { order_status: 'completed' },
-          select: {
-            order_id: true,
-            total_order: true,
-            created_at: true,
-          },
-          orderBy: { created_at: 'desc' },
-        },
-      },
-      orderBy: { user_id: 'asc' },
-    });
-
-    const userMap = new Map<number, { username: string; email: string; phone: string }>();
-    for (const u of users) {
-      userMap.set(u.user_id, {
-        username: u.username || `Khách #${u.user_id}`,
-        email: u.email || '',
-        phone: u.phone || '',
-      });
-    }
-
-    const tierDistribution = {
-      diamond: 0,
-      gold: 0,
-      silver: 0,
-      bronze: 0,
-    };
-
-    let totalEarnedPoints = 0;
-    let totalRedeemedPoints = 0;
-    let totalAvailablePoints = 0;
-    let membersWithPoints = 0;
-
-    const members = users.map((u) => {
-      const completedOrders = u.orders || [];
-      const totalSpent = completedOrders.reduce((sum, o) => sum + (o.total_order || 0), 0);
-      const orderPoints = Math.floor(totalSpent / config.spend_per_point);
-
-      const userAdjustments = allAdjustments.filter((a) => a.user_id === u.user_id);
-      const bonusPoints = userAdjustments.reduce((sum, a) => sum + (a.points_delta || 0), 0);
-      const earnedPoints = Math.max(0, orderPoints + bonusPoints);
-
-      const userRedemptions = allRedemptions.filter((r) => r.user_id === u.user_id);
-      const redeemedPoints = userRedemptions.reduce((sum, r) => sum + (r.points_used || 0), 0);
-      const availablePoints = Math.max(0, earnedPoints - redeemedPoints);
-
-      const { tierKey, tierName, nextTierName, pointsToNextTier } = VoucherService.computeTierInfo(
-        earnedPoints,
-        config
+    if (updatedCode !== current.code) {
+      const dup = await prisma.$queryRawUnsafe<Array<{ voucher_id: number }>>(
+        `SELECT voucher_id FROM vouchers WHERE UPPER(code) = $1 AND voucher_id <> $2 LIMIT 1`,
+        updatedCode,
+        voucherId
       );
-
-      tierDistribution[tierKey] += 1;
-      totalEarnedPoints += earnedPoints;
-      totalRedeemedPoints += redeemedPoints;
-      totalAvailablePoints += availablePoints;
-      if (earnedPoints > 0 || availablePoints > 0) {
-        membersWithPoints += 1;
+      if (dup.length > 0) {
+        throw new Error(`Mã ${updatedCode} đã tồn tại`);
       }
+    }
 
-      return {
-        user_id: u.user_id,
-        username: u.username,
-        email: u.email,
-        phone: u.phone || '',
-        role: u.role,
-        created_at: u.created_at,
-        completed_orders_count: completedOrders.length,
-        total_spent: totalSpent,
-        order_points: orderPoints,
-        bonus_points: bonusPoints,
-        earned_points: earnedPoints,
-        redeemed_points: redeemedPoints,
-        available_points: availablePoints,
-        max_redeemable_vnd: availablePoints * config.point_value_vnd,
-        tier_key: tierKey,
-        tier_name: tierName,
-        next_tier_name: nextTierName,
-        points_to_next_tier: pointsToNextTier,
-        recent_orders: completedOrders.slice(0, 10).map((o) => ({
-          order_id: o.order_id,
-          total_order: o.total_order || 0,
-          points_earned: Math.floor((o.total_order || 0) / config.spend_per_point),
-          created_at: o.created_at,
-        })),
-        redemptions: [...userRedemptions].reverse(),
-        adjustments: [...userAdjustments].reverse(),
-      };
-    });
+    const updatedRows = await prisma.$queryRawUnsafe<any[]>(
+      `
+      UPDATE vouchers
+      SET
+        code = $1,
+        title = $2,
+        description = $3,
+        discount_type = $4,
+        discount_value = $5,
+        min_order_value = $6,
+        max_discount = $7,
+        start_date = $8,
+        end_date = $9,
+        usage_limit = $10,
+        is_active = $11
+      WHERE voucher_id = $12
+      RETURNING *
+      `,
+      updatedCode,
+      payload.title !== undefined ? payload.title : current.title,
+      payload.description !== undefined ? payload.description : current.description,
+      payload.discount_type !== undefined
+        ? payload.discount_type === 'percent'
+          ? 'percent'
+          : 'fixed'
+        : current.discount_type,
+      payload.discount_value !== undefined ? Math.max(0, Number(payload.discount_value)) : current.discount_value,
+      payload.min_order_value !== undefined ? Math.max(0, Number(payload.min_order_value)) : current.min_order_value,
+      payload.max_discount !== undefined
+        ? payload.max_discount != null
+          ? Math.max(0, Number(payload.max_discount))
+          : null
+        : current.max_discount,
+      payload.start_date !== undefined ? payload.start_date : current.start_date,
+      payload.end_date !== undefined ? payload.end_date : current.end_date,
+      payload.usage_limit !== undefined ? Math.max(0, Number(payload.usage_limit)) : current.usage_limit,
+      payload.is_active !== undefined ? Boolean(payload.is_active) : current.is_active,
+      voucherId
+    );
+    return this.mapVoucherRow(updatedRows[0]);
+  }
 
-    // Sort members by earned_points DESC, then total_spent DESC
-    members.sort((a, b) => {
-      if (b.earned_points !== a.earned_points) return b.earned_points - a.earned_points;
-      return b.total_spent - a.total_spent;
-    });
-
-    const totalDiscountRedeemedVnd = allRedemptions.reduce((sum, r) => sum + (r.discount_amount || 0), 0);
-
-    const recentRedemptions = [...allRedemptions]
-      .reverse()
-      .slice(0, 30)
-      .map((r) => {
-        const u = userMap.get(r.user_id);
-        return {
-          ...r,
-          username: u?.username || `Khách #${r.user_id}`,
-          email: u?.email || '',
-          phone: u?.phone || '',
-        };
-      });
-
-    const recentAdjustments = [...allAdjustments]
-      .reverse()
-      .slice(0, 30)
-      .map((a) => {
-        const u = userMap.get(a.user_id);
-        return {
-          ...a,
-          username: u?.username || `Khách #${a.user_id}`,
-          email: u?.email || '',
-          phone: u?.phone || '',
-        };
-      });
-
-    return {
-      config,
-      stats: {
-        total_members: members.length,
-        members_with_points: membersWithPoints,
-        total_earned_points: totalEarnedPoints,
-        total_redeemed_points: totalRedeemedPoints,
-        total_available_points: totalAvailablePoints,
-        total_discount_redeemed_vnd: totalDiscountRedeemedVnd,
-        tier_distribution: tierDistribution,
-      },
-      members,
-      recent_redemptions: recentRedemptions,
-      recent_adjustments: recentAdjustments,
-    };
+  static async deleteVoucher(voucherId: number): Promise<void> {
+    await this.ensureInitialized();
+    await prisma.$executeRawUnsafe(`DELETE FROM vouchers WHERE voucher_id = $1`, voucherId);
   }
 }

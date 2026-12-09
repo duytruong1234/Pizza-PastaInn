@@ -136,16 +136,16 @@ export function DishPicker({ isOpen, onClose, dishOptions, alreadySelected, onCo
   return (
     <Modal isOpen={isOpen} setIsOpen={(v) => { if (!v) onClose(); }} title="" className="max-w-[950px] p-0 sm:p-0">
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-stroke px-6 py-4 dark:border-dark-3">
-        <h3 className="text-lg font-bold text-dark dark:text-white">Cấu hình món ăn trong Combo</h3>
-        <button type="button" onClick={handleConfirm} className="rounded-lg bg-amber-500 px-5 py-2.5 text-sm font-bold text-white transition hover:bg-amber-600">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stroke px-4 py-3.5 sm:px-6 sm:py-4 dark:border-dark-3">
+        <h3 className="text-base sm:text-lg font-bold text-dark dark:text-white">Cấu hình món ăn trong Combo</h3>
+        <button type="button" onClick={handleConfirm} className="rounded-lg bg-amber-500 px-4 py-2 sm:px-5 sm:py-2.5 text-xs sm:text-sm font-bold text-white transition hover:bg-amber-600">
           Xác nhận chọn ({selected.size})
         </button>
       </div>
 
-      <div className="flex" style={{ minHeight: 420 }}>
+      <div className="flex flex-col md:flex-row" style={{ minHeight: 420 }}>
         {/* Left: Filters */}
-        <div className="w-56 shrink-0 border-r border-stroke bg-gray-50/50 p-5 dark:border-dark-3 dark:bg-dark-2/30">
+        <div className="w-full md:w-56 shrink-0 border-b md:border-b-0 md:border-r border-stroke bg-gray-50/50 p-4 sm:p-5 dark:border-dark-3 dark:bg-dark-2/30">
           <div className="mb-5">
             <h4 className="mb-3 text-xs font-bold uppercase tracking-wider text-gray-500">Danh mục</h4>
             <div className="space-y-2.5">
@@ -203,7 +203,7 @@ export function DishPicker({ isOpen, onClose, dishOptions, alreadySelected, onCo
         </div>
 
         {/* Right: Search + Table */}
-        <div className="flex-1 p-5">
+        <div className="min-w-0 flex-1 p-4 sm:p-5">
           <input
             type="text"
             placeholder="Tìm kiếm mã hoặc tên món ăn..."
@@ -213,8 +213,8 @@ export function DishPicker({ isOpen, onClose, dishOptions, alreadySelected, onCo
           />
 
           <div className="overflow-hidden rounded-lg border border-stroke dark:border-dark-3">
-            <div className="max-h-[340px] overflow-y-auto custom-scrollbar">
-              <table className="w-full text-left text-sm">
+            <div className="max-h-[340px] overflow-x-auto overflow-y-auto custom-scrollbar">
+              <table className="w-full min-w-[520px] text-left text-sm">
                 <thead className="sticky top-0 bg-gray-100 dark:bg-dark-2">
                   <tr>
                     <th className="w-10 px-3 py-3">

@@ -64,10 +64,10 @@ function escapeHtml(text: string): string {
 
 function buildVietQrImageUrl(data: OrderEmailData): string {
   const bankCode = (data.bank_name || 'MB').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
-  const accountNumber = (data.bank_account || '0944368230').replace(/\D/g, '');
+  const accountNumber = (data.bank_account || '0385180172').replace(/\D/g, '');
   const amount = Math.max(0, Math.round(Number(data.total_order) || 0));
-  const transferContent = data.transfer_content || `Thanh toan PizzaPastaInn DH ${data.order_id}`;
-  const accountName = data.bank_holder_name || 'PIZZA&PASTA INN';
+  const transferContent = data.transfer_content || `Thanh toan PizzaGenie DH ${data.order_id}`;
+  const accountName = data.bank_holder_name || 'NGUYEN DUY TRUONG';
 
   const params = [
     `amount=${encodeURIComponent(String(amount))}`,
@@ -98,7 +98,7 @@ function wrapHtml(title: string, content: string, storeName: string, hotline: st
 <!-- Header -->
 <tr>
 <td style="background: linear-gradient(135deg, #c0392b 0%, #8b1a1a 100%);padding:28px 32px;text-align:center;">
-<h1 style="margin:0;color:#ffffff;font-size:22px;font-weight:800;letter-spacing:1px;">PIZZA &amp; PASTA INN</h1>
+<h1 style="margin:0;color:#ffffff;font-size:22px;font-weight:800;letter-spacing:1px;">PIZZA GENIE</h1>
 <p style="margin:6px 0 0;color:rgba(255,255,255,0.75);font-size:12px;letter-spacing:2px;text-transform:uppercase;">${escapeHtml(storeName)}</p>
 </td>
 </tr>
@@ -114,7 +114,7 @@ ${content}
 <tr>
 <td style="background-color:#fafafa;border-top:1px solid #eee;padding:20px 32px;text-align:center;">
 <p style="margin:0 0 4px;color:#888;font-size:12px;">Hotline: <strong style="color:#c0392b;">${escapeHtml(hotline)}</strong></p>
-<p style="margin:0;color:#aaa;font-size:11px;">Pizza &amp; Pasta Inn - Quality is our top priority</p>
+<p style="margin:0;color:#aaa;font-size:11px;">Pizza Genie - Quality is our top priority</p>
 </td>
 </tr>
 
@@ -232,9 +232,9 @@ export function orderConfirmedBody(data: OrderEmailData): string {
   let vietqrBlock = '';
   if (data.payment_method === 'vietqr') {
     const bankName = data.bank_name || 'MB';
-    const bankAccount = data.bank_account || '0944368230';
-    const bankHolderName = data.bank_holder_name || 'PIZZA&PASTA INN';
-    const transferContent = data.transfer_content || `Thanh toan PizzaPastaInn DH ${data.order_id}`;
+    const bankAccount = data.bank_account || '0385180172';
+    const bankHolderName = data.bank_holder_name || 'Nguyễn Duy Trường';
+    const transferContent = data.transfer_content || `Thanh toan PizzaGenie DH ${data.order_id}`;
     const qrUrl = buildVietQrImageUrl(data);
     const qrUrlHtml = escapeHtml(qrUrl);
 
@@ -286,7 +286,7 @@ export function orderConfirmedBody(data: OrderEmailData): string {
   const content = `
     <p style="margin:0 0 8px;color:#333;font-size:15px;">Hello <strong>${escapeHtml(data.customer_name)}</strong>,</p>
     <p style="margin:0 0 16px;color:#555;font-size:14px;line-height:1.6;">
-      Thank you for choosing to enjoy dishes at Pizza&amp;PastaInn!
+      Thank you for choosing to enjoy dishes at Pizza Genie!
       The system has recorded your order. Currently, the chefs at <strong>${escapeHtml(data.store_name)}</strong> are preparing hot pizzas to deliver to you as soon as possible.
     </p>
 
@@ -444,14 +444,14 @@ export function paymentSuccessBody(data: OrderEmailData): string {
 // ════════════════════════════════════════════════════════════════════════════
 
 export function otpEmailSubject(): string {
-  return `[Pizza&PastaInn] Your email verification code`;
+  return `[Pizza Genie] Your email verification code`;
 }
 
 export function otpEmailBody(otp: string, email: string): string {
   const content = `
     <p style="margin:0 0 8px;color:#333;font-size:15px;">Hello,</p>
     <p style="margin:0 0 20px;color:#555;font-size:14px;line-height:1.6;">
-      You (or someone else) have requested to verify the email address <strong>${escapeHtml(email)}</strong> at Pizza&amp;PastaInn.
+      You (or someone else) have requested to verify the email address <strong>${escapeHtml(email)}</strong> at Pizza Genie.
       Please use the verification code below to complete the process:
     </p>
 
@@ -471,5 +471,5 @@ export function otpEmailBody(otp: string, email: string): string {
     </div>
   `;
 
-  return wrapHtml(otpEmailSubject(), content, 'Pizza&PastaInn', '');
+  return wrapHtml(otpEmailSubject(), content, 'Pizza Genie', '');
 }

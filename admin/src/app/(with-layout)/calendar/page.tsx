@@ -3,7 +3,7 @@ import CalendarBox from "@/components/CalenderBox";
 import { Metadata } from "next";
 
 export const metadata: Metadata = {
-  title: "Lịch - Pizza & Pasta Inn Admin",
+  title: "Lịch - Pizza Genie Admin",
   // other metadata
 };
 

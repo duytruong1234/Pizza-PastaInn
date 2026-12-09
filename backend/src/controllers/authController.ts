@@ -8,6 +8,7 @@ import { blacklistToken } from '../utils/redis';
 import { registerSchema, loginSchema } from '../validators/authValidator';
 import { AuthRequest } from '../middleware/auth';
 import { logger } from '../utils/logger';
+import { consumeVerifiedEmail } from '../services/otpService';
 
 /**
  * POST /api/auth/register
@@ -26,11 +27,18 @@ export async function register(req: Request, res: Response): Promise<void> {
       return;
     }
 
-    const { username, email, phone, password } = parsed.data;
+    const { username, phone, password } = parsed.data;
+    const email = parsed.data.email.trim().toLowerCase();
 
-    // Kiểm tra email đã tồn tại chưa
+    // Bắt buộc email đã vượt qua bước xác thực OTP phía server
+    if (!consumeVerifiedEmail(email)) {
+      sendError(res, 'Vui lòng xác thực mã OTP email trước khi hoàn tất đăng ký', 400);
+      return;
+    }
+
+    // Kiểm tra email đã tồn tại chưa (không phân biệt hoa/thường)
     const existingUser = await prisma.user.findFirst({
-      where: { email },
+      where: { email: { equals: email, mode: 'insensitive' } },
     });
 
     if (existingUser) {
@@ -98,11 +106,12 @@ export async function login(req: Request, res: Response): Promise<void> {
       return;
     }
 
-    const { email, password } = parsed.data;
+    const email = parsed.data.email.trim().toLowerCase();
+    const { password } = parsed.data;
 
-    // Tìm user theo email
+    // Tìm user theo email (không phân biệt hoa/thường)
     const user = await prisma.user.findFirst({
-      where: { email },
+      where: { email: { equals: email, mode: 'insensitive' } },
     });
 
     if (!user || !user.password) {
@@ -295,6 +304,11 @@ export async function changePassword(req: AuthRequest, res: Response): Promise<v
       return;
     }
 
+    if (typeof newPassword !== 'string' || newPassword.length < 6) {
+      sendError(res, 'Mật khẩu mới phải có ít nhất 6 ký tự', 400);
+      return;
+    }
+
     // Tìm mật khẩu hiện tại
     const user = await prisma.user.findUnique({
       where: { user_id: req.user.user_id },
@@ -436,7 +450,7 @@ export async function googleLogin(req: Request, res: Response): Promise<void> {
       picture?: string;
     };
 
-    const email = googleUser.email;
+    const email = googleUser.email ? googleUser.email.trim().toLowerCase() : '';
     const username = googleUser.name || email.split('@')[0];
     const google_id = googleUser.sub;
     const avatar = googleUser.picture;
@@ -446,7 +460,12 @@ export async function googleLogin(req: Request, res: Response): Promise<void> {
       return;
     }
 
-    const conditions: any[] = [{ email: String(email) }];
+    if (googleUser.email_verified === false) {
+      sendError(res, 'Email Google chưa được xác minh, không thể đăng nhập', 403);
+      return;
+    }
+
+    const conditions: any[] = [{ email: { equals: email, mode: 'insensitive' } }];
     if (google_id) {
       conditions.push({ google_id: String(google_id) });
     }

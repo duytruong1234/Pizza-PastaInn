@@ -535,8 +535,14 @@ export class DailyDishSaleService {
       }
     }
 
+    const nowUtc = new Date();
+    const nowVn = new Date(nowUtc.getTime() + VIETNAM_UTC_OFFSET_MS);
+    const curYearVn = nowVn.getUTCFullYear();
+    const curMonthVn = nowVn.getUTCMonth() + 1;
+    const curDayVn = nowVn.getUTCDate();
+
     const startDateStr = '2023-01-01';
-    const endDateStr = '2026-12-31';
+    const endDateStr = toVietnamDateString(nowUtc);
 
     const pseudoRandom = (seed: number): number => {
       const x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
@@ -612,18 +618,18 @@ export class DailyDishSaleService {
     ];
 
     const customerPool = [
-      { name: 'Nguyễn Minh Tuấn', phone: '0903124568' },
-      { name: 'Trần Thu Hà', phone: '0918456231' },
-      { name: 'Lê Hoàng Nam', phone: '0987234119' },
-      { name: 'Phạm Khánh Linh', phone: '0938765412' },
-      { name: 'Vũ Đức Anh', phone: '0974512890' },
-      { name: 'Đặng Ngọc Mai', phone: '0909334812' },
-      { name: 'Bùi Quang Huy', phone: '0912887643' },
-      { name: 'Hoàng Thanh Trúc', phone: '0965432198' },
-      { name: 'Ngô Gia Bảo', phone: '0943218765' },
-      { name: 'Đỗ Phương Thảo', phone: '0932145698' },
-      { name: 'Lý Quốc Khánh', phone: '0908761234' },
-      { name: 'Phan Thanh Tâm', phone: '0978123904' },
+      { name: 'Trần Quốc Tuấn', phone: '0905214830' },
+      { name: 'Nguyễn Thị Kim Ngân', phone: '0914632819' },
+      { name: 'Lê Minh Khang', phone: '0982541736' },
+      { name: 'Phạm Thu Trang', phone: '0937418295' },
+      { name: 'Võ Hoàng Phúc', phone: '0976325418' },
+      { name: 'Đặng Bảo Châu', phone: '0902748163' },
+      { name: 'Bùi Thanh Tùng', phone: '0919384726' },
+      { name: 'Hoàng Ngọc Diệp', phone: '0968412539' },
+      { name: 'Ngô Đình Khoa', phone: '0946281937' },
+      { name: 'Đỗ Mai Anh', phone: '0935194826' },
+      { name: 'Lý Thành Đạt', phone: '0906837214' },
+      { name: 'Phan Mỹ Linh', phone: '0984631209' },
     ];
     const paymentMethods = ['cod', 'cod', 'vietqr'];
 
@@ -762,7 +768,10 @@ export class DailyDishSaleService {
     );
     let nextOrderId = Math.max(1000, (Number(maxOrderRow?.[0]?.max_id) || 100) + 1);
 
-    const years = [2023, 2024, 2025, 2026];
+    const years = Array.from(
+      { length: Math.max(1, curYearVn - 2023 + 1) },
+      (_, idx) => 2023 + idx
+    );
     const draftOrders: Array<{
       lines: Array<{ dish_id: number; qty: number }>;
       payment_method: string;
@@ -782,13 +791,17 @@ export class DailyDishSaleService {
       store_id: number;
     }> = [];
 
-    // Mô phỏng GIỎ HÀNG THẬT: mỗi đơn 1–5 món, giữ đúng tổng lượng tiêu hao tháng của từng món
+    // Mô phỏng GIỎ HÀNG THẬT: mỗi đơn 1–5 món, giữ đúng tổng lượng tiêu hao tháng của từng món (không sinh đơn vượt quá thời điểm hiện tại)
     for (const year of years) {
       const yearIdx = year - 2023;
+      const maxMonthForYear = year === curYearVn ? curMonthVn : 12;
 
-      for (let month = 1; month <= 12; month++) {
+      for (let month = 1; month <= maxMonthForYear; month++) {
         const rng = makeRng(year * 100 + month);
         const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+        const isCurrentOngoingMonth = year === curYearVn && month === curMonthVn;
+        const activeDaysInMonth = isCurrentOngoingMonth ? Math.max(1, curDayVn) : daysInMonth;
+        const monthProgressRatio = activeDaysInMonth / daysInMonth;
 
         // 1. Định mức tiêu hao tháng của từng món (giữ nguyên mô hình tăng trưởng & mùa vụ)
         const monthQty = new Map<number, number>();
@@ -809,10 +822,13 @@ export class DailyDishSaleService {
           }
 
           const yearNoise = 0.985 + pseudoRandom(dish_id * 997 + year * 37 + month) * 0.03;
-          const targetMonthlyQty = Math.max(
+          const fullMonthTarget = Math.max(
             18,
             Math.round(baseMonthly2023 * yearFactor * seasonalFactor * yearNoise)
           );
+          const targetMonthlyQty = isCurrentOngoingMonth
+            ? Math.max(4, Math.round(fullMonthTarget * monthProgressRatio))
+            : fullMonthTarget;
 
           const realQtyInMonth = realMonthlyMap.get(`${dish_id}_${year}_${month}`) || 0;
           const remainingSimQty = Math.max(0, targetMonthlyQty - realQtyInMonth);
@@ -938,11 +954,17 @@ export class DailyDishSaleService {
             totalDishPrice += line.qty * priceInfo.price;
           }
 
-          const day = 1 + Math.floor(rng() * daysInMonth);
+          const day = 1 + Math.floor(rng() * activeDaysInMonth);
           const hourVN = pickHourVN(rng);
           const minute = Math.floor(rng() * 60);
           const second = Math.floor(rng() * 60);
-          const createdAt = new Date(Date.UTC(year, month - 1, day, hourVN - 7, minute, second));
+          let createdAt = new Date(Date.UTC(year, month - 1, day, hourVN - 7, minute, second));
+          // Đảm bảo đơn hoàn tất không vượt quá thời điểm hiện tại
+          const maxCreatedMs = nowUtc.getTime() - 45 * 60 * 1000;
+          if (createdAt.getTime() > maxCreatedMs) {
+            const safeWindowMs = 5 * 3600 * 1000;
+            createdAt = new Date(maxCreatedMs - Math.floor(rng() * safeWindowMs));
+          }
           const confirmedAt = new Date(createdAt.getTime() + 3 * 60 * 1000);
           const preparingAt = new Date(createdAt.getTime() + 8 * 60 * 1000);
           const shippedAt = new Date(createdAt.getTime() + 22 * 60 * 1000);
@@ -1227,10 +1249,15 @@ export class DailyDishSaleService {
     ]);
 
     // Xác định danh sách các năm có trong bảng daily_dish_sale (2023, 2024, 2025, 2026)
+    const nowVn = new Date(Date.now() + VIETNAM_UTC_OFFSET_MS);
+    const currentYearVn = nowVn.getUTCFullYear();
+    const currentMonthVn = nowVn.getUTCMonth() + 1;
+    const currentDayVn = nowVn.getUTCDate();
+
     const yearsSet = new Set<number>([2023, 2024, 2025, 2026]);
-    let latestYear = 2026;
-    let latestMonth = 12;
-    let latestDayInLatestMonth = 31;
+    let latestYear = 0;
+    let latestMonth = 0;
+    let latestDayInLatestMonth = 0;
 
     for (const row of monthlyAgg) {
       yearsSet.add(row.yr);
@@ -1243,6 +1270,12 @@ export class DailyDishSaleService {
         latestMonth = row.mo;
         latestDayInLatestMonth = row.max_day;
       }
+    }
+
+    if (latestYear === 0) {
+      latestYear = currentYearVn;
+      latestMonth = currentMonthVn;
+      latestDayInLatestMonth = currentDayVn;
     }
 
     const availableYears = Array.from(yearsSet).sort((a, b) => a - b);
@@ -1260,8 +1293,6 @@ export class DailyDishSaleService {
     const isLatestMonthPartial = latestDayInLatestMonth < daysInLatestMonth;
 
     // Dự báo cho tháng tiếp theo dựa trên năm được chọn
-    const nowVn = new Date(Date.now() + VIETNAM_UTC_OFFSET_MS);
-    const currentMonthVn = nowVn.getUTCMonth() + 1;
     const nextMonth = currentMonthVn === 12 ? 1 : currentMonthVn + 1;
     const nextMonthYear = currentMonthVn === 12 ? selectedYear + 1 : selectedYear;
     const daysInNextMonth = new Date(Date.UTC(nextMonthYear, nextMonth, 0)).getUTCDate();
@@ -1375,16 +1406,36 @@ export class DailyDishSaleService {
 
       let selectedSamePeriod = 0;
       let compareSamePeriod = 0;
-      let activeMonthsCount = 0;
+      let effectiveMonthsCount = 0;
+      let totalElapsedDaysInSelectedYear = 0;
 
       for (let mIdx = 0; mIdx < 12; mIdx++) {
         if (selYearArr[mIdx] > 0) {
-          activeMonthsCount += 1;
-          selectedSamePeriod += selYearArr[mIdx];
-          compareSamePeriod += cmpYearArr[mIdx] || 0;
+          const isOngoingPartial =
+            selectedYear === latestYear &&
+            isLatestMonthPartial &&
+            mIdx === latestMonth - 1;
+          const daysInSelMonth = new Date(Date.UTC(selectedYear, mIdx + 1, 0)).getUTCDate();
+          const daysInCmpMonth = new Date(Date.UTC(compareYear, mIdx + 1, 0)).getUTCDate();
+
+          if (isOngoingPartial) {
+            const partialRatio = Math.min(1, Math.max(0.05, latestDayInLatestMonth / daysInSelMonth));
+            effectiveMonthsCount += partialRatio;
+            totalElapsedDaysInSelectedYear += latestDayInLatestMonth;
+            selectedSamePeriod += selYearArr[mIdx];
+            compareSamePeriod += Math.round((cmpYearArr[mIdx] || 0) * Math.min(1, latestDayInLatestMonth / daysInCmpMonth));
+          } else {
+            effectiveMonthsCount += 1;
+            totalElapsedDaysInSelectedYear += daysInSelMonth;
+            selectedSamePeriod += selYearArr[mIdx];
+            compareSamePeriod += cmpYearArr[mIdx] || 0;
+          }
         }
       }
-      if (activeMonthsCount === 0) activeMonthsCount = 12;
+      if (effectiveMonthsCount <= 0) {
+        effectiveMonthsCount = 12;
+        totalElapsedDaysInSelectedYear = 365;
+      }
 
       const yoyGrowthPercent =
         compareSamePeriod > 0
@@ -1395,16 +1446,27 @@ export class DailyDishSaleService {
       let bestMonthQty = -1;
       let lowestMonthIdx = 0;
       let lowestMonthQty = Number.MAX_SAFE_INTEGER;
+      const hasAnyCompleteMonth = selYearArr.some(
+        (qty, idx) =>
+          qty > 0 &&
+          !(selectedYear === latestYear && isLatestMonthPartial && idx === latestMonth - 1)
+      );
 
       for (let mIdx = 0; mIdx < 12; mIdx++) {
         const qty = selYearArr[mIdx];
         if (qty <= 0) continue;
 
+        const isOngoingPartial =
+          selectedYear === latestYear &&
+          isLatestMonthPartial &&
+          mIdx === latestMonth - 1;
+
         if (qty > bestMonthQty) {
           bestMonthQty = qty;
           bestMonthIdx = mIdx;
         }
-        if (qty < lowestMonthQty) {
+        // Không coi tháng hiện tại chưa kết thúc là "tháng bán chậm nhất"
+        if ((!isOngoingPartial || !hasAnyCompleteMonth) && qty < lowestMonthQty) {
           lowestMonthQty = qty;
           lowestMonthIdx = mIdx;
         }
@@ -1416,9 +1478,9 @@ export class DailyDishSaleService {
         lowestMonthIdx = 0;
       }
 
-      const avgMonthly = Math.round(selectedYearTotal / activeMonthsCount);
+      const avgMonthly = Math.round(selectedYearTotal / effectiveMonthsCount);
       const avgDaily = Number(
-        (selectedYearTotal / (activeMonthsCount * 30.4)).toFixed(1)
+        (selectedYearTotal / Math.max(1, totalElapsedDaysInSelectedYear)).toFixed(1)
       );
 
       let trendStatus: 'growing' | 'stable' | 'declining' = 'stable';
@@ -1436,7 +1498,16 @@ export class DailyDishSaleService {
 
       // ── DỰ BÁO THÁNG TIẾP THEO (Forecasting) ───────────────────────────────
       const refMonth = currentMonthVn >= 1 && currentMonthVn <= 12 ? currentMonthVn : 10;
-      const m1 = selYearArr[refMonth - 1] || avgMonthly;
+      const rawM1 = selYearArr[refMonth - 1] || 0;
+      const isRefPartial =
+        selectedYear === latestYear &&
+        isLatestMonthPartial &&
+        refMonth === latestMonth;
+      const projectedM1 =
+        isRefPartial && rawM1 > 0
+          ? Math.round(rawM1 * (daysInLatestMonth / Math.max(1, latestDayInLatestMonth)))
+          : rawM1 || avgMonthly;
+      const m1 = projectedM1 || avgMonthly;
       const m2 = selYearArr[(refMonth - 2 + 12) % 12] || m1;
       const m3 = selYearArr[(refMonth - 3 + 12) % 12] || m2;
 

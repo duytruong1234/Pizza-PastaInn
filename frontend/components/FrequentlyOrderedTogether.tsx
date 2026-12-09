@@ -23,6 +23,8 @@ interface TogetherItem {
   // Thống kê gọi kèm: lý do gợi ý theo đơn hàng thực tế
   co_order_count?: number;
   attach_rate?: number;
+  reason?: string;
+  source?: 'admin_curated' | 'apriori_fallback';
   reason_dish_names?: string[];
 }
 
@@ -123,7 +125,7 @@ export default function FrequentlyOrderedTogether() {
       <div className="flex items-center gap-1.5 mb-2">
         <Utensils size={13} className={isLight ? 'text-[#a82e10]' : 'text-zinc-300'} />
         <h3 className={`text-[11px] font-extrabold uppercase tracking-wider ${isLight ? 'text-zinc-700' : 'text-zinc-300'}`}>
-          {isEn ? 'Frequently Ordered Together' : 'Món ngon hay gọi kèm'}
+          {isEn ? 'Recommended Pairings' : 'Gợi ý món ăn kết hợp'}
         </h3>
       </div>
       <div className="flex flex-col gap-1.5">
@@ -153,7 +155,11 @@ export default function FrequentlyOrderedTogether() {
                 <h4 className={`text-xs font-bold truncate ${isLight ? 'text-zinc-900' : 'text-white'}`}>
                   {td(dish.dish_name)}
                 </h4>
-                {dish.reason_dish_names?.length ? (
+                {dish.reason && dish.source === 'admin_curated' ? (
+                  <p className={`text-[10.5px] leading-tight truncate ${isLight ? 'text-stone-500' : 'text-zinc-400'}`}>
+                    {dish.reason}
+                  </p>
+                ) : dish.reason_dish_names?.length ? (
                   <p className={`text-[10.5px] leading-tight truncate ${isLight ? 'text-stone-500' : 'text-zinc-400'}`}>
                     {isEn
                       ? `Ordered with ${dish.reason_dish_names.map(n => td(n)).join(', ')}`

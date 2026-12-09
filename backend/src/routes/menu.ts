@@ -80,8 +80,12 @@ router.get('/toppings', async (req, res) => {
 // Lấy danh sách món ăn
 router.get('/dishes', async (req, res) => {
   try {
-    const { category_id, all } = req.query;
-    const where: any = { ...(category_id && { category_id: Number(category_id) }) };
+    const { category_id, dish_type, all } = req.query;
+    const where: any = {
+      ...(category_id && { category_id: Number(category_id) }),
+      ...(typeof dish_type === 'string' &&
+        dish_type.trim() && { dish_type: dish_type.trim().toLowerCase() }),
+    };
     if (all !== 'true') {
       where.dish_status = true;
     }

@@ -90,11 +90,11 @@ export function printOrderReceipt(order: PrintableOrderData) {
     <html lang="vi">
     <head>
       <meta charset="utf-8" />
-      <title>Hóa đơn #${order.order_id} - Pizza & Pasta Inn</title>
+      <title>Hóa đơn #${order.order_id} - Pizza Genie</title>
       <style>
         * { box-sizing: border-box; }
         body {
-          font-family: 'Segoe UI', Arial, sans-serif;
+          font-family: "Times New Roman", Times, serif;
           color: #111;
           margin: 0;
           padding: 16px;
@@ -219,9 +219,9 @@ export function printOrderReceipt(order: PrintableOrderData) {
       </div>
       <div class="receipt">
         <div class="header">
-          <div class="brand">PIZZA & PASTA INN</div>
-          <div class="sub">${order.store_name || 'Hệ thống Pizza & Pasta Inn TP.HCM'}</div>
-          <div class="sub">Hotline: 028 7896770</div>
+          <div class="brand">PIZZA GENIE</div>
+          <div class="sub">${order.store_name || 'Hệ thống Pizza Genie TP.HCM'}</div>
+          <div class="sub">Hotline: 028 3924 0343</div>
           <div class="order-badge">PHIẾU ĐƠN HÀNG #${order.order_id}</div>
         </div>
 
@@ -286,7 +286,7 @@ export function printOrderReceipt(order: PrintableOrderData) {
         </div>
 
         <div class="footer">
-          Cảm ơn Quý khách đã lựa chọn Pizza & Pasta Inn!<br/>
+          Cảm ơn Quý khách đã lựa chọn Pizza Genie!<br/>
           Chúc Quý khách ngon miệng.
         </div>
       </div>

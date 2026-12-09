@@ -44,7 +44,7 @@ export default function ComboSuggestion({ dishIds }: ComboSuggestionProps) {
   const [activeIndex, setActiveIndex] = useState(0);
 
   useEffect(() => {
-    if (!dishIds || dishIds.length === 0) {
+    if (!dishIds || dishIds.length < 2) {
       setSuggestions([]);
       return;
     }
@@ -92,7 +92,7 @@ export default function ComboSuggestion({ dishIds }: ComboSuggestionProps) {
         <div className="flex items-center gap-1.5">
           <Tag size={13} className={isLight ? 'text-[#b45309]' : 'text-[#f5c043]'} />
           <h3 className={`text-[11px] font-extrabold uppercase tracking-wider ${isLight ? 'text-zinc-700' : 'text-zinc-300'}`}>
-            {isEn ? 'Value Combo Deals' : 'Combo tiết kiệm phù hợp'}
+            {isEn ? 'Matching Combo Deals' : 'Gợi ý Combo phù hợp'}
           </h3>
         </div>
         {visibleList.length > 1 && (
@@ -155,9 +155,18 @@ export default function ComboSuggestion({ dishIds }: ComboSuggestionProps) {
               <span className={`text-xs font-black ${isLight ? 'text-[#a82e10]' : 'text-[#f5c043]'}`}>
                 {formatPrice(combo.combo_price)}
               </span>
+              {combo.individual_price > combo.combo_price && (
+                <span className={`text-[10.5px] line-through ${isLight ? 'text-stone-400' : 'text-zinc-500'}`}>
+                  {formatPrice(combo.individual_price)}
+                </span>
+              )}
               {combo.savings > 0 && (
-                <span className={`text-[10.5px] ${isLight ? 'text-stone-500' : 'text-zinc-400'}`}>
-                  {isEn ? `Save ${formatPrice(combo.savings)}` : `Tiết kiệm ${formatPrice(combo.savings)}`}
+                <span
+                  className={`text-[11px] font-bold ${
+                    isLight ? 'text-[#235328]' : 'text-emerald-300'
+                  }`}
+                >
+                  · {isEn ? `Save ${formatPrice(combo.savings)}` : `Tiết kiệm ${formatPrice(combo.savings)}`}
                 </span>
               )}
             </div>
@@ -171,9 +180,13 @@ export default function ComboSuggestion({ dishIds }: ComboSuggestionProps) {
         )}
 
         <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-current/10">
-          {combo.matched_dishes && combo.matched_dishes.length > 0 ? (
-            <span className={`text-[10.5px] truncate ${isLight ? 'text-stone-600' : 'text-zinc-400'}`}>
-              {isEn ? 'Includes:' : 'Đã gồm:'} <strong>{td(combo.matched_dishes[0])}</strong>
+          {combo.matched_dishes && combo.matched_dishes.length >= 2 ? (
+            <span
+              className={`text-[10.5px] truncate ${isLight ? 'text-stone-600' : 'text-zinc-400'}`}
+              title={combo.matched_dishes.map((name: string) => td(name)).join(', ')}
+            >
+              {isEn ? 'Includes:' : 'Đã gồm:'}{' '}
+              <strong>{combo.matched_dishes.map((name: string) => td(name)).join(', ')}</strong>
             </span>
           ) : (
             <span />

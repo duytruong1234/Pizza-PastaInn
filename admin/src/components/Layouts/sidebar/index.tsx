@@ -61,12 +61,12 @@ export function Sidebar() {
           "relative shrink-0 border-r border-gray-200 bg-white transition-all duration-300 ease-in-out dark:border-gray-800 dark:bg-gray-dark",
           isMobile
             ? cn(
-                "fixed bottom-0 left-0 top-0 z-50 w-[260px] overflow-hidden",
+                "fixed bottom-0 left-0 top-0 z-50 w-[260px] max-w-[85vw] overflow-hidden",
                 isOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full border-r-0"
               )
             : cn(
-                "sticky top-0 z-40 h-screen self-start",
-                isCollapsed ? "w-[80px]" : "w-[240px] xl:w-[260px]"
+                "sticky top-0 z-40 h-full self-start",
+                isCollapsed ? "w-[76px]" : "w-[228px] xl:w-[252px]"
               )
         )}
         aria-label="Main navigation"
@@ -222,7 +222,10 @@ export function Sidebar() {
                                 )}
                                 as="link"
                                 href={href}
-                                isActive={pathname === href}
+                                isActive={
+                                  pathname === href ||
+                                  (href === "/dish-pairings" && pathname.startsWith("/basket-analysis"))
+                                }
                                 onClick={() => isMobile && setIsOpen(false)}
                               >
                                 <item.icon

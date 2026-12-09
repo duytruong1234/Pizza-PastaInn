@@ -9,7 +9,7 @@ import { Metadata } from "next";
 import { Suspense } from "react";
 
 export const metadata: Metadata = {
-  title: "Bảng dữ liệu - Pizza & Pasta Inn Admin",
+  title: "Bảng dữ liệu - Pizza Genie Admin",
 };
 
 const TablesPage = () => {

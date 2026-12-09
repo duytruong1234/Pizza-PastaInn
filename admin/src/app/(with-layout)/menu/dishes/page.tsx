@@ -531,12 +531,12 @@ export default function DishesPage() {
                   <tr key={`${dish.dish_price_id}-${idx}`} className="border-b border-stroke last:border-0 dark:border-dark-3">
                     <td className="py-3 pl-3 pr-2 text-xs sm:text-sm text-dark dark:text-white whitespace-nowrap">{dish.dish_price_id}</td>
                     <td className="max-w-[180px] xl:max-w-[240px] truncate px-3 py-3 font-medium text-dark dark:text-white" title={dish.dish_name}>{dish.dish_name}</td>
-                    <td className="px-4 py-4 text-center">
+                    <td className="px-2 py-3 text-center">
                       <div className="flex justify-center">
                         {dish.image ? (
-                          <img src={getImageUrl(dish.image)!} alt={dish.dish_name} className="h-10 w-10 rounded-lg object-cover" />
+                          <img src={getImageUrl(dish.image)!} alt={dish.dish_name} className="h-10 w-10 min-w-10 shrink-0 rounded-lg object-cover" />
                         ) : (
-                          <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-gray-100 text-xs font-medium dark:bg-dark-2">Trống</span>
+                          <span className="flex h-10 w-10 min-w-10 shrink-0 items-center justify-center rounded-lg bg-gray-100 text-xs font-medium dark:bg-dark-2">Trống</span>
                         )}
                       </div>
                     </td>
@@ -619,7 +619,7 @@ export default function DishesPage() {
             {/* Thông tin món ăn */}
             <div className="rounded-xl border border-stroke bg-gray-50 p-4 dark:border-dark-3 dark:bg-dark-2">
               <h4 className="mb-2 font-semibold text-dark dark:text-white">Thông tin hiện tại</h4>
-              <div className="grid grid-cols-3 gap-3 text-sm">
+              <div className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-3">
                 <div><span className="text-gray-500">Kích thước:</span> <span className="ml-1 font-medium">{viewDish.size_name}</span></div>
                 <div><span className="text-gray-500">Đế bánh:</span> <span className="ml-1 font-medium">{viewDish.crust_name}</span></div>
                 <div><span className="text-gray-500">Giá:</span> <span className="ml-1 font-semibold text-primary">{formatPrice(viewDish.dish_price)}</span></div>
@@ -694,7 +694,7 @@ export default function DishesPage() {
               </div>
 
               {/* Row 3: Category + Dish Type + Status */}
-              <div className="grid grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <Select
                   label="DANH MỤC (*)"
                   value={editForm.category_id ?? ""}
@@ -726,7 +726,7 @@ export default function DishesPage() {
               {/* Row 4: Size + Crust + Giá */}
               <div className="rounded-xl border border-stroke bg-gray-50/50 p-4 dark:border-dark-3 dark:bg-dark-2/50">
                 <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-gray-400">Thông tin món ăn (*)</p>
-                <div className="grid grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                   <Select
                     label="KÍCH THƯỚC (*)"
                     value={editForm.size_id ?? ""}
@@ -868,18 +868,18 @@ export default function DishesPage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <Select label="DANH MỤC (*)" value={addForm.category_id ?? ""} onChange={(e) => { setAddForm((f) => ({ ...f, category_id: e.target.value ? Number(e.target.value) : null })); setAddErrors((p) => ({ ...p, category_id: "" })); }} items={categories.map((c) => ({ value: c.category_id, label: c.category_name }))} placeholder="-- Chọn danh mục --" error={addErrors.category_id} />
             <Select label="LOẠI MÓN (*)" value={addForm.dish_type || "man"} onChange={(e) => setAddForm((f) => ({ ...f, dish_type: e.target.value }))} items={[{ value: "man", label: "Món mặn" }, { value: "chay", label: "Món chay" }]} />
             <Select label="TRẠNG THÁI (*)" value={addForm.dish_status ? "1" : "0"} onChange={(e) => setAddForm((f) => ({ ...f, dish_status: e.target.value === "1" }))} items={[{ value: "1", label: "Đang bán" }, { value: "0", label: "Ngưng bán" }]} />
           </div>
 
-          <div className="rounded-xl border border-stroke bg-white p-5 dark:border-dark-3 dark:bg-dark-2/50">
+          <div className="rounded-xl border border-stroke bg-white p-4 sm:p-5 dark:border-dark-3 dark:bg-dark-2/50">
             <p className="mb-4 text-xs font-semibold uppercase tracking-wide text-gray-400">Thông tin món ăn (*)</p>
-            <div className="grid grid-cols-2 gap-4 mb-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4">
               <InputGroup label="GIÁ (đ) (*)" type="number" value={addForm.dish_price} handleChange={(e) => { setAddForm((f) => ({ ...f, dish_price: Number(e.target.value) })); setAddErrors((p) => ({ ...p, dish_price: "" })); }} placeholder="0" error={addErrors.dish_price} />
             </div>
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Select label="KÍCH THƯỚC (*)" value={addForm.size_id ?? ""} onChange={(e) => { setAddForm((f) => ({ ...f, size_id: e.target.value ? Number(e.target.value) : null })); setAddErrors((p) => ({ ...p, size_id: "" })); }} items={sizes.map((s) => ({ value: s.size_id, label: s.size_name }))} placeholder="-- Chọn --" error={addErrors.size_id} />
               <Select label="ĐẾ BÁNH (*)" value={addForm.crust_id ?? ""} onChange={(e) => { setAddForm((f) => ({ ...f, crust_id: e.target.value ? Number(e.target.value) : null })); setAddErrors((p) => ({ ...p, crust_id: "" })); }} items={crusts.map((c) => ({ value: c.crust_id, label: c.crust_name }))} placeholder="-- Chọn --" error={addErrors.crust_id} />
             </div>

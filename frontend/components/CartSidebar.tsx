@@ -546,7 +546,9 @@ export default function CartSidebar() {
                           type="button"
                           aria-label={`Giảm số lượng ${item.name}`}
                           onClick={() => updateQuantity(item.id, item.quantity - 1)}
-                          className="w-6 h-6 flex items-center justify-center rounded-md hover:bg-black/10 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                          className={`w-6 h-6 flex items-center justify-center rounded-md transition-colors cursor-pointer ${
+                            isLight ? 'hover:bg-black/10' : 'hover:bg-white/10'
+                          }`}
                         >
                           <Minus size={12} strokeWidth={2.5} />
                         </button>
@@ -557,7 +559,9 @@ export default function CartSidebar() {
                           type="button"
                           aria-label={`Tăng số lượng ${item.name}`}
                           onClick={() => updateQuantity(item.id, item.quantity + 1)}
-                          className="w-6 h-6 flex items-center justify-center rounded-md hover:bg-black/10 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                          className={`w-6 h-6 flex items-center justify-center rounded-md transition-colors cursor-pointer ${
+                            isLight ? 'hover:bg-black/10' : 'hover:bg-white/10'
+                          }`}
                         >
                           <Plus size={12} strokeWidth={2.5} />
                         </button>

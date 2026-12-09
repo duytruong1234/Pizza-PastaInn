@@ -4,6 +4,7 @@ import { checkRole } from '../middleware/checkRole';
 import prisma from '../lib/prisma';
 import { sendSuccess, sendError } from '../utils/response';
 import { logger } from '../utils/logger';
+import { sanitizePolicyHtml } from '../utils/sanitizeHtml';
 import { Response } from 'express';
 
 const router = Router();
@@ -22,12 +23,13 @@ const chapterIdToSlug: Record<string, string> = {
 
 // Helper to parse HTML string into structured sub items
 function parseHtmlToSubItems(html: string): Array<{ item_number: string | null, content: string, display_order: number }> {
+  const safeHtml = sanitizePolicyHtml(html);
   const subItems: Array<{ item_number: string | null, content: string, display_order: number }> = [];
   const tagRegex = /<(p|li)[^>]*>([\s\S]*?)<\/\1>/gi;
   let match;
   let order = 10;
 
-  while ((match = tagRegex.exec(html)) !== null) {
+  while ((match = tagRegex.exec(safeHtml)) !== null) {
     const tag = match[1].toLowerCase();
     const innerHtml = match[2].trim();
 
@@ -93,10 +95,10 @@ function parseHtmlToSubItems(html: string): Array<{ item_number: string | null, 
     order += 10;
   }
 
-  if (subItems.length === 0 && html.trim()) {
+  if (subItems.length === 0 && safeHtml.trim()) {
     subItems.push({
       item_number: null,
-      content: html.trim(),
+      content: safeHtml.trim(),
       display_order: 10
     });
   }
@@ -110,28 +112,29 @@ function buildSectionBody(subItems: Array<{ item_number: string | null, content:
   let inList = false;
 
   for (const item of subItems) {
+    const safeContent = sanitizePolicyHtml(item.content || '');
     if (item.item_number === null) {
       if (inList) {
         body += '</ul>\n';
         inList = false;
       }
-      body += `<p>${item.content}</p>\n`;
+      body += `<p>${safeContent}</p>\n`;
     } else {
       if (!inList) {
         body += '<ul>\n';
         inList = true;
       }
       if (item.item_number === '-' || item.item_number === '*' || item.item_number === '•') {
-        body += `<li>${item.item_number} ${item.content}</li>\n`;
+        body += `<li>${item.item_number} ${safeContent}</li>\n`;
       } else {
-        body += `<li><strong>${item.item_number}</strong> ${item.content}</li>\n`;
+        body += `<li><strong>${item.item_number}</strong> ${safeContent}</li>\n`;
       }
     }
   }
   if (inList) {
     body += '</ul>\n';
   }
-  return body.trim();
+  return sanitizePolicyHtml(body.trim());
 }
 
 // Helper to rebuild plain text from structured sub items
@@ -309,6 +312,24 @@ router.get('/:slug', async (req, res: Response) => {
       sendError(res, 'Không tìm thấy chính sách', 404);
       return;
     }
+
+    // Sắp xếp lại thứ tự mục (1.1, 1.2, ..., 1.5, 1.6) theo số thứ tự tự nhiên
+    chapter.sections.sort((a, b) => {
+      const parseNum = (s?: string | null) =>
+        (s || '')
+          .split('.')
+          .map((p) => parseInt(p, 10))
+          .filter((n) => !Number.isNaN(n));
+      const pa = parseNum(a.section_number);
+      const pb = parseNum(b.section_number);
+      const len = Math.max(pa.length, pb.length);
+      for (let i = 0; i < len; i++) {
+        const va = pa[i] ?? 0;
+        const vb = pb[i] ?? 0;
+        if (va !== vb) return va - vb;
+      }
+      return (a.section_number || '').localeCompare(b.section_number || '');
+    });
 
     let content;
     if (format === 'structured') {

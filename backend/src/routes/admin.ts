@@ -12,7 +12,6 @@ import {
 } from '../services/dashboardAnalyticsService';
 import { DailyDishSaleService } from '../services/dailyDishSaleService';
 import { BasketAnalysisService } from '../services/basketAnalysisService';
-import { VoucherService } from '../services/voucherService';
 import { Response } from 'express';
 
 const router = Router();
@@ -59,16 +58,21 @@ router.get('/stats', async (req: AuthRequest, res: Response): Promise<void> => {
 
 /**
  * GET /api/admin/revenue
- * Doanh thu theo tháng trong năm hiện tại
+ * Doanh thu theo tháng trong năm hiện tại (múi giờ Việt Nam UTC+7, không vượt quá thời điểm hiện tại)
  */
 router.get('/revenue', async (_req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const year = new Date().getFullYear();
+    const vnOffsetMs = 7 * 60 * 60 * 1000;
+    const now = new Date();
+    const nowVn = new Date(now.getTime() + vnOffsetMs);
+    const year = nowVn.getUTCFullYear();
+    const startOfYearUtc = new Date(Date.UTC(year, 0, 1, 0, 0, 0, 0) - vnOffsetMs);
+
     const orders = await prisma.order.findMany({
       where: {
         created_at: {
-          gte: new Date(`${year}-01-01`),
-          lt: new Date(`${year + 1}-01-01`),
+          gte: startOfYearUtc,
+          lte: now,
         },
         order_status: { not: 'cancelled' },
       },
@@ -78,7 +82,7 @@ router.get('/revenue', async (_req: AuthRequest, res: Response): Promise<void> =
       },
     });
 
-    // Tổng hợp theo tháng
+    // Tổng hợp theo tháng (theo giờ Việt Nam UTC+7)
     const monthly = Array.from({ length: 12 }, (_, i) => ({
       month: i + 1,
       revenue: 0,
@@ -87,7 +91,7 @@ router.get('/revenue', async (_req: AuthRequest, res: Response): Promise<void> =
 
     orders.forEach((order) => {
       if (order.created_at) {
-        const month = order.created_at.getMonth();
+        const month = new Date(order.created_at.getTime() + vnOffsetMs).getUTCMonth();
         monthly[month].revenue += order.total_order || 0;
         monthly[month].orders += 1;
       }
@@ -214,6 +218,7 @@ router.get('/orders', async (req: AuthRequest, res: Response): Promise<void> => 
     let allTotal = 0;
     let completedCount = 0;
     let processingCount = 0;
+    let pendingCount = 0;
     let cancelledCount = 0;
     for (const g of statusGroups) {
       const cnt = g._count.order_id || 0;
@@ -221,8 +226,58 @@ router.get('/orders', async (req: AuthRequest, res: Response): Promise<void> => 
       const st = String(g.order_status || '').toLowerCase();
       if (st === 'completed') completedCount += cnt;
       else if (st === 'cancelled') cancelledCount += cnt;
-      else processingCount += cnt;
+      else {
+        processingCount += cnt;
+        if (st === 'pending') pendingCount += cnt;
+      }
     }
+
+    // Đếm số đơn hoàn thành trong quá khứ theo user_id hoặc SĐT để gắn nhãn độ tin cậy khách hàng
+    const userIds = Array.from(new Set(orders.map((o) => o.user_id).filter((id): id is number => id != null)));
+    const guestPhones = Array.from(
+      new Set(
+        orders
+          .filter((o) => !o.user_id && o.customer_phone)
+          .map((o) => String(o.customer_phone).trim())
+          .filter(Boolean)
+      )
+    );
+
+    const [userCompletedGroups, phoneCompletedGroups] = await Promise.all([
+      userIds.length > 0
+        ? prisma.order.groupBy({
+            by: ['user_id'],
+            where: { user_id: { in: userIds }, order_status: 'completed' },
+            _count: { order_id: true },
+          })
+        : Promise.resolve([]),
+      guestPhones.length > 0
+        ? prisma.order.groupBy({
+            by: ['customer_phone'],
+            where: { customer_phone: { in: guestPhones }, order_status: 'completed' },
+            _count: { order_id: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const completedByUser = new Map<number, number>();
+    for (const g of userCompletedGroups) {
+      if (g.user_id != null) completedByUser.set(g.user_id, g._count.order_id || 0);
+    }
+    const completedByPhone = new Map<string, number>();
+    for (const g of phoneCompletedGroups) {
+      if (g.customer_phone) completedByPhone.set(g.customer_phone.trim(), g._count.order_id || 0);
+    }
+
+    const enrichedOrders = orders.map((o) => {
+      const completed_order_count =
+        o.user_id != null
+          ? completedByUser.get(o.user_id) || 0
+          : o.customer_phone
+            ? completedByPhone.get(o.customer_phone.trim()) || 0
+            : 0;
+      return { ...o, completed_order_count };
+    });
 
     const yearCounts: Record<number, number> = {};
     for (const r of yearRows) {
@@ -231,7 +286,7 @@ router.get('/orders', async (req: AuthRequest, res: Response): Promise<void> => 
 
     sendSuccess(res, {
       data: {
-        orders,
+        orders: enrichedOrders,
         total,
         page,
         limit,
@@ -241,6 +296,7 @@ router.get('/orders', async (req: AuthRequest, res: Response): Promise<void> => 
           total: allTotal,
           completed: completedCount,
           processing: processingCount,
+          pending: pendingCount,
           cancelled: cancelledCount,
         },
       },
@@ -260,56 +316,88 @@ router.patch('/orders/:id/status', async (req: AuthRequest, res: Response): Prom
     const orderId = parseInt(String(req.params.id));
     const { order_status, discount_amount, shipping_fee, estimated_delivery_time } = req.body;
 
+    const currentOrder = await prisma.order.findUnique({
+      where: { order_id: orderId },
+      select: {
+        order_status: true,
+        order_type: true,
+        total_price_dish: true,
+        discount_amount: true,
+        shipping_fee: true,
+        confirmed_at: true,
+        preparing_at: true,
+        estimated_delivery_time: true,
+        pickup_time: true,
+      },
+    });
+
+    if (!currentOrder) {
+      sendError(res, 'Không tìm thấy đơn hàng', 404);
+      return;
+    }
+
+    const now = new Date();
+    const isPickup = currentOrder.order_type === 'pickup';
     const updateData: Record<string, unknown> = { order_status };
 
-    // Tự động cập nhật timestamp tương ứng
-    if (order_status === 'confirmed') updateData.confirmed_at = new Date();
-    if (order_status === 'preparing') updateData.preparing_at = new Date();
-    if (order_status === 'shipped') {
-      updateData.shipped_at = new Date();
-      updateData.estimated_delivery_time = new Date(Date.now() + 15 * 60 * 1000); // Tự động cộng 15 phút
+    // Tự động cập nhật timestamp tương ứng và điền bù các mốc trung gian nếu nhảy bước
+    if (order_status === 'confirmed') {
+      updateData.confirmed_at = currentOrder.confirmed_at || now;
+      if (estimated_delivery_time === undefined && !isPickup && !currentOrder.estimated_delivery_time) {
+        updateData.estimated_delivery_time = new Date(now.getTime() + 30 * 60 * 1000);
+      }
+      if (isPickup && !currentOrder.pickup_time) {
+        updateData.pickup_time = new Date(now.getTime() + 25 * 60 * 1000);
+      }
     }
-    if (order_status === 'arrived') updateData.arrived_at = new Date();
+    if (order_status === 'preparing') {
+      if (!currentOrder.confirmed_at) updateData.confirmed_at = now;
+      updateData.preparing_at = now;
+    }
+    if (order_status === 'shipped') {
+      if (!currentOrder.confirmed_at) updateData.confirmed_at = now;
+      if (!currentOrder.preparing_at) updateData.preparing_at = now;
+      updateData.shipped_at = now;
+      if (!isPickup) {
+        updateData.estimated_delivery_time = new Date(now.getTime() + 15 * 60 * 1000);
+      }
+    }
+    if (order_status === 'arrived') updateData.arrived_at = now;
     if (order_status === 'completed') {
-      updateData.completed_at = new Date();
+      updateData.completed_at = now;
       updateData.payment_status = 'paid'; // Tự động chuyển trạng thái thanh toán thành đã thanh toán
     }
-    if (order_status === 'cancelled') updateData.cancelled_at = new Date();
+    if (order_status === 'cancelled') updateData.cancelled_at = now;
 
     if (discount_amount !== undefined) updateData.discount_amount = parseInt(String(discount_amount)) || 0;
-    if (shipping_fee !== undefined) updateData.shipping_fee = parseInt(String(shipping_fee)) || 0;
+    if (shipping_fee !== undefined) {
+      updateData.shipping_fee = isPickup ? 0 : (parseInt(String(shipping_fee)) || 0);
+    }
     if (estimated_delivery_time !== undefined) {
       updateData.estimated_delivery_time = estimated_delivery_time ? new Date(estimated_delivery_time) : null;
     }
 
     // Nếu thay đổi discount hay shipping fee, tính lại total_order
     if (discount_amount !== undefined || shipping_fee !== undefined) {
-      const currentOrder = await prisma.order.findUnique({
-        where: { order_id: orderId },
-        select: { total_price_dish: true, discount_amount: true, shipping_fee: true }
-      });
-      if (currentOrder) {
-        const total_price_dish = currentOrder.total_price_dish || 0;
-        const finalDiscount = discount_amount !== undefined ? (parseInt(String(discount_amount)) || 0) : (currentOrder.discount_amount || 0);
-        const finalShipping = shipping_fee !== undefined ? (parseInt(String(shipping_fee)) || 0) : (currentOrder.shipping_fee || 0);
-        updateData.total_order = Math.max(0, total_price_dish + finalShipping - finalDiscount);
-      }
+      const total_price_dish = currentOrder.total_price_dish || 0;
+      const finalDiscount =
+        discount_amount !== undefined ? (parseInt(String(discount_amount)) || 0) : (currentOrder.discount_amount || 0);
+      const finalShipping = isPickup
+        ? 0
+        : shipping_fee !== undefined
+          ? parseInt(String(shipping_fee)) || 0
+          : currentOrder.shipping_fee || 0;
+      updateData.total_order = Math.max(0, total_price_dish + finalShipping - finalDiscount);
     }
-
-    const prevOrder = await prisma.order.findUnique({
-      where: { order_id: orderId },
-      select: { order_status: true },
-    });
 
     const order = await prisma.order.update({
       where: { order_id: orderId },
       data: updateData,
     });
 
-    if (order_status === 'cancelled' && prevOrder?.order_status !== 'cancelled') {
+    if (order_status === 'cancelled' && currentOrder.order_status !== 'cancelled') {
       DailyDishSaleService.recordOrderSales(orderId, -1).catch(() => {});
-      VoucherService.refundOrderRedemption(orderId);
-    } else if (prevOrder?.order_status === 'cancelled' && order_status !== 'cancelled') {
+    } else if (currentOrder.order_status === 'cancelled' && order_status !== 'cancelled') {
       DailyDishSaleService.recordOrderSales(orderId, 1).catch(() => {});
     }
 
@@ -454,6 +542,19 @@ router.get('/orders/:id', async (req: AuthRequest, res: Response): Promise<void>
         }
       }
     }
+
+    // Bổ sung số đơn đã hoàn thành trước đó của khách để hiển thị độ tin cậy trên modal chi tiết
+    let completedOrderCount = 0;
+    if (order.user_id != null) {
+      completedOrderCount = await prisma.order.count({
+        where: { user_id: order.user_id, order_status: 'completed' },
+      });
+    } else if (order.customer_phone) {
+      completedOrderCount = await prisma.order.count({
+        where: { customer_phone: order.customer_phone.trim(), order_status: 'completed' },
+      });
+    }
+    orderData.completed_order_count = completedOrderCount;
 
     sendSuccess(res, { data: orderData });
   } catch (err) {
@@ -851,6 +952,14 @@ router.post('/combos', async (req: AuthRequest, res: Response): Promise<void> =>
   try {
     const { combo_name, combo_price, description, is_active, category_id, image_combo, groups } = req.body;
 
+    // Đảm bảo sequence combo_id & combo_item_id luôn đồng bộ với MAX(id) kể cả sau khi import dữ liệu mẫu
+    await prisma.$executeRawUnsafe(
+      `SELECT setval(pg_get_serial_sequence('combos', 'combo_id'), GREATEST(COALESCE((SELECT MAX(combo_id) FROM combos), 0), 1), (SELECT COUNT(*) > 0 FROM combos))`
+    );
+    await prisma.$executeRawUnsafe(
+      `SELECT setval(pg_get_serial_sequence('combo_items', 'combo_item_id'), GREATEST(COALESCE((SELECT MAX(combo_item_id) FROM combo_items), 0), 1), (SELECT COUNT(*) > 0 FROM combo_items))`
+    );
+
     const combo = await prisma.$transaction(async (tx) => {
       const newCombo = await tx.combo.create({
         data: {
@@ -893,6 +1002,7 @@ router.post('/combos', async (req: AuthRequest, res: Response): Promise<void> =>
       return newCombo;
     });
 
+    BasketAnalysisService.clearCache();
     sendSuccess(res, { data: combo, message: 'Tạo combo thành công' }, 201);
   } catch (err: any) {
     logger.error('Admin create combo error:', err);
@@ -955,6 +1065,7 @@ router.put('/combos/:id', async (req: AuthRequest, res: Response): Promise<void>
       return updated;
     });
 
+    BasketAnalysisService.clearCache();
     sendSuccess(res, { data: combo, message: 'Cập nhật combo thành công' });
   } catch (err: any) {
     logger.error('Admin update combo error:', err);
@@ -969,6 +1080,7 @@ router.delete('/combos/:id', async (req: AuthRequest, res: Response): Promise<vo
   try {
     const id = parseInt(String(req.params.id));
     await prisma.combo.delete({ where: { combo_id: id } });
+    BasketAnalysisService.clearCache();
     sendSuccess(res, { message: 'Xóa combo thành công' });
   } catch (err) {
     logger.error('Admin delete combo error:', err);
@@ -1242,38 +1354,37 @@ router.delete('/reviews/:id', async (req: AuthRequest, res: Response): Promise<v
 
 /**
  * GET /api/admin/top-dishes
- * Top món ăn bán chạy
+ * Top món ăn bán chạy (tổng hợp đồng bộ theo dish_id từ bảng daily_dish_sale, loại bỏ món nội bộ)
  */
 router.get('/top-dishes', async (_req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const topDishes = await prisma.orderItem.groupBy({
-      by: ['dish_price_id'],
-      _sum: { quantity: true },
-      orderBy: { _sum: { quantity: 'desc' } },
-      take: 10,
-    });
+    const rows = await prisma.$queryRawUnsafe<
+      Array<{ dish_id: number; dish_name: string; image: string | null; total_sold: number }>
+    >(`
+      SELECT
+        d.dish_id::int AS dish_id,
+        d.dish_name,
+        d.image,
+        COALESCE(SUM(dds.quantity_sold), 0)::int AS total_sold
+      FROM daily_dish_sale dds
+      JOIN dishes d ON d.dish_id = dds.dish_id
+      WHERE d.dish_status = true
+        AND d.dish_id NOT IN (62, 63, 64, 65)
+        AND dds.sale_date <= CURRENT_DATE
+      GROUP BY d.dish_id, d.dish_name, d.image
+      ORDER BY total_sold DESC, d.dish_id ASC
+      LIMIT 10
+    `);
 
-    // Lấy thông tin chi tiết từng dish
-    const dishDetails = await Promise.all(
-      topDishes.map(async (item) => {
-        if (!item.dish_price_id) return null;
-        const dishPrice = await prisma.dishPrice.findUnique({
-          where: { dish_price_id: item.dish_price_id },
-          include: {
-            dish: { select: { dish_name: true, image: true } },
-            size: { select: { size_name: true } },
-          },
-        });
-        return {
-          dish_name: dishPrice?.dish?.dish_name || 'N/A',
-          size: dishPrice?.size?.size_name || '',
-          image: dishPrice?.dish?.image,
-          total_sold: item._sum.quantity || 0,
-        };
-      })
-    );
+    const dishDetails = rows.map((r) => ({
+      dish_id: r.dish_id,
+      dish_name: r.dish_name,
+      size: '',
+      image: r.image,
+      total_sold: Number(r.total_sold) || 0,
+    }));
 
-    sendSuccess(res, { data: dishDetails.filter(Boolean) });
+    sendSuccess(res, { data: dishDetails });
   } catch (err) {
     logger.error('Admin top dishes error:', err);
     sendError(res, 'Lỗi', 500);
@@ -1541,26 +1652,18 @@ router.delete('/chat/rooms/:roomId', async (req: AuthRequest, res: Response): Pr
 
 /**
  * GET /api/admin/recommendations/stats
- * Thống kê đề xuất món ăn (2 thuật toán cốt lõi + các tiện ích thống kê/bán kèm)
+ * Thống kê hệ thống gợi ý món ăn (Thuật toán Khai phá Luật kết hợp Apriori + Kiểm duyệt Admin sang Khách hàng)
  */
 router.get('/recommendations/stats', async (_req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const [
-      { getPopularDishes, getTopRatedDishes },
-      { loadDishFeatures, VECTOR_SIZE },
-      { loadSixStepCandidates, INGREDIENT_DEFS },
-    ] = await Promise.all([
-      import('../services/recommendationService'),
-      import('../services/contentBasedService'),
-      import('../services/sixStepQuizService'),
-    ]);
+    const { getPopularDishes, getTopRatedDishes } = await import('../services/recommendationService');
 
-    const [popular, topRated, features, sixStepPool, pairingGroupsCount] = await Promise.all([
+    const [popular, topRated, aprioriStats, pairingGroupsCount, activeCombosCount] = await Promise.all([
       getPopularDishes(10),
       getTopRatedDishes(10),
-      loadDishFeatures(),
-      loadSixStepCandidates(),
+      BasketAnalysisService.computeCoOccurrence({ minAttachRate: 0.1, minLift: 1.0 }),
       prisma.dishPairing.count(),
+      prisma.combo.count({ where: { is_active: true } }),
     ]);
 
     sendSuccess(res, {
@@ -1568,13 +1671,15 @@ router.get('/recommendations/stats', async (_req: AuthRequest, res: Response): P
         popular,
         topRated,
         overview: {
-          coreAlgorithmsCount: 2,
+          coreAlgorithmsCount: 1,
           utilityFeaturesCount: 5,
-          vectorizedDishesCount: features.length,
-          vectorDimensions: VECTOR_SIZE,
-          sixStepCandidatesCount: sixStepPool.dishes.length + sixStepPool.combos.length,
-          sixStepIngredientsCount: INGREDIENT_DEFS.length,
+          totalTransactions: aprioriStats.totalOrders,
+          frequentItemsL1Count: aprioriStats.frequentItemsL1Count,
+          qualifiedItemsetsCount:
+            aprioriStats.qualifiedPairs.size + aprioriStats.qualifiedTriples.size,
+          qualifiedRulesCount: aprioriStats.relations.length,
           pairingGroupsCount,
+          activeCombosCount,
         },
       },
     });
@@ -1607,7 +1712,7 @@ router.get('/dish-pairings', async (req: AuthRequest, res: Response): Promise<vo
       ];
     }
 
-    const [total, pairings] = await Promise.all([
+    const [total, pairings, allItems] = await Promise.all([
       prisma.dishPairing.count({ where: whereClause }),
       prisma.dishPairing.findMany({
         where: whereClause,
@@ -1623,10 +1728,32 @@ router.get('/dish-pairings', async (req: AuthRequest, res: Response): Promise<vo
         orderBy: { created_at: 'desc' },
         skip,
         take: limit
+      }),
+      prisma.dishPairing.findMany({
+        select: {
+          items: { select: { dish_id: true } }
+        }
       })
     ]);
 
-    sendSuccess(res, { data: { pairings, total, page, limit } });
+    const totalAllGroups = allItems.length;
+    const uniqueDishes = new Set(allItems.flatMap((g) => g.items.map((i) => i.dish_id))).size;
+    const totalItemRefs = allItems.reduce((sum, g) => sum + g.items.length, 0);
+    const avgItemsPerGroup = totalAllGroups > 0 ? Number((totalItemRefs / totalAllGroups).toFixed(1)) : 0;
+
+    sendSuccess(res, {
+      data: {
+        pairings,
+        total,
+        page,
+        limit,
+        summary: {
+          totalAllGroups,
+          uniqueDishes,
+          avgItemsPerGroup,
+        },
+      },
+    });
   } catch (err) {
     logger.error('Admin dish-pairings list error:', err);
     sendError(res, 'Lỗi lấy danh sách kết hợp món', 500);
@@ -1663,6 +1790,7 @@ router.post('/dish-pairings', async (req: AuthRequest, res: Response): Promise<v
       }
     });
 
+    BasketAnalysisService.clearCache();
     sendSuccess(res, { data: pairing, message: 'Tạo nhóm kết hợp thành công' });
   } catch (err) {
     logger.error('Admin create dish-pairing error:', err);
@@ -1712,6 +1840,7 @@ router.put('/dish-pairings/:id', async (req: AuthRequest, res: Response): Promis
       }
     });
 
+    BasketAnalysisService.clearCache();
     sendSuccess(res, { data: pairing, message: 'Cập nhật nhóm kết hợp thành công' });
   } catch (err) {
     logger.error('Admin update dish-pairing error:', err);
@@ -1735,6 +1864,7 @@ router.delete('/dish-pairings/:id', async (req: AuthRequest, res: Response): Pro
       where: { pairing_id: pairingId }
     });
 
+    BasketAnalysisService.clearCache();
     sendSuccess(res, { message: 'Xóa nhóm kết hợp thành công' });
   } catch (err) {
     logger.error('Admin delete dish-pairing error:', err);
@@ -1749,7 +1879,7 @@ router.delete('/dish-pairings/:id', async (req: AuthRequest, res: Response): Pro
 router.get('/dishes-list', async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const dishes = await prisma.dish.findMany({
-      where: { dish_status: true },
+      where: { dish_status: true, dish_id: { notIn: [62, 63, 64, 65] } },
       select: {
         dish_id: true,
         dish_name: true,
@@ -1824,17 +1954,48 @@ router.get('/dish-sales/daily', async (req: AuthRequest, res: Response): Promise
   }
 });
 
+let dishSalesRefreshPromise: Promise<{
+  mode: 'sync' | 'reseed';
+  totalInsertedRows: number;
+}> | null = null;
+
 /**
  * POST /api/admin/dish-sales/seed
- * Làm mới & đồng bộ dữ liệu bán hàng mô phỏng (2023 - 2026) kết hợp đơn hàng thực tế
+ * Làm mới & đồng bộ dữ liệu bán hàng vào bảng daily_dish_sale.
+ * Mặc định chạy đồng bộ nhanh (chống timeout/OOM); chỉ xóa & tạo lại 52k đơn mô phỏng khi chưa có dữ liệu hoặc truyền forceReseed=true.
  */
-router.post('/dish-sales/seed', async (_req: AuthRequest, res: Response): Promise<void> => {
+router.post('/dish-sales/seed', async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const result = await DailyDishSaleService.seedSimulatedSalesData(true);
-    BasketAnalysisService.clearCache();
+    const forceReseed = req.body?.forceReseed === true;
+
+    if (!dishSalesRefreshPromise) {
+      dishSalesRefreshPromise = (async () => {
+        const simCheck = await prisma.$queryRawUnsafe<Array<{ sim_orders: number }>>(
+          `SELECT COUNT(*)::int AS sim_orders FROM orders WHERE customer_email = 'lichsu.banhang@pizzapastainn.vn'`
+        );
+        const simOrders = Number(simCheck?.[0]?.sim_orders || 0);
+
+        if (forceReseed || simOrders === 0) {
+          const seeded = await DailyDishSaleService.seedSimulatedSalesData(true);
+          BasketAnalysisService.clearCache();
+          return { mode: 'reseed' as const, totalInsertedRows: seeded.totalInsertedRows };
+        }
+
+        const totalInsertedRows = await DailyDishSaleService.syncDailyDishSalesFromOrders();
+        BasketAnalysisService.clearCache();
+        return { mode: 'sync' as const, totalInsertedRows };
+      })().finally(() => {
+        dishSalesRefreshPromise = null;
+      });
+    }
+
+    const result = await dishSalesRefreshPromise;
     sendSuccess(res, {
       data: result,
-      message: 'Đã làm mới và đồng bộ dữ liệu bán hàng 2023 - 2026 thành công',
+      message:
+        result.mode === 'reseed'
+          ? 'Đã khởi tạo và đồng bộ dữ liệu bán hàng 2023 - 2026 thành công'
+          : 'Đã đồng bộ dữ liệu bán hàng mới nhất vào bảng thống kê thành công',
     });
   } catch (err) {
     logger.error('Admin dish-sales seed error:', err);
@@ -1842,29 +2003,174 @@ router.post('/dish-sales/seed', async (_req: AuthRequest, res: Response): Promis
   }
 });
 
-// ─── PHÂN TÍCH MUA CÙNG (Thống kê tần suất đơn hàng gọi chung, chỉ món lẻ) ──
+// ─── KHAI PHÁ LUẬT KẾT HỢP APRIORI (Support, Confidence, Lift) ───────────────
 
 /**
  * GET /api/admin/basket-analysis
- * Ma trận mua cùng, quy trình đếm đơn gọi chung, cặp/nhóm món gọi kèm, gợi ý thiết lập combo & đánh giá combo hiện có.
- * Query: year, top, categoryId, minCoOrders, minAttachRate (%)
+ * Khai phá luật kết hợp Apriori (L1 -> L2 -> L3), Ma trận mua cùng, Tập luật X => Y, Đề xuất Combo & Đánh giá Combo hiện có.
+ * Query: year, top, categoryId, minCoOrders, minAttachRate (%), minLift
  */
 router.get('/basket-analysis', async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const num = (v: unknown) => (v !== undefined && v !== '' ? Number(v) : undefined);
     const year = num(req.query.year);
     const minAttachRatePct = num(req.query.minAttachRate);
+    const minLift = num(req.query.minLift);
     const data = await BasketAnalysisService.getAdminAnalysis({
       year: year && !isNaN(year) ? year : undefined,
       top: num(req.query.top),
       categoryId: num(req.query.categoryId),
       minCoOrders: num(req.query.minCoOrders),
       minAttachRate: minAttachRatePct !== undefined ? minAttachRatePct / 100 : undefined,
+      minLift: minLift !== undefined && !isNaN(minLift) ? minLift : undefined,
     });
     sendSuccess(res, { data });
   } catch (err) {
     logger.error('Admin basket-analysis error:', err);
     sendError(res, 'Lỗi khi phân tích dữ liệu mua cùng', 500);
+  }
+});
+
+/**
+ * POST /api/admin/basket-analysis/approve-pairing
+ * Duyệt 1 luật kết hợp Apriori thành Gợi ý ăn kèm (dish_pairings) hiển thị bên trang Khách hàng
+ * Body: { dish_ids: number[], reason?: string }
+ */
+router.post('/basket-analysis/approve-pairing', async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const { dish_ids, reason } = req.body || {};
+    if (!Array.isArray(dish_ids) || dish_ids.length < 2) {
+      sendError(res, 'Cần ít nhất 2 món ăn để duyệt gợi ý kết hợp', 400);
+      return;
+    }
+    const result = await BasketAnalysisService.approveRuleAsPairing({
+      dishIds: dish_ids.map(Number),
+      reason: typeof reason === 'string' ? reason : undefined,
+    });
+    sendSuccess(res, {
+      data: result,
+      message: result.created
+        ? 'Đã duyệt và xuất bản gợi ý kết hợp sang trang Khách hàng'
+        : 'Đã cập nhật lý do gợi ý kết hợp bên trang Khách hàng',
+    });
+  } catch (err: any) {
+    logger.error('Admin approve-pairing error:', err);
+    sendError(res, err?.message || 'Lỗi khi duyệt gợi ý kết hợp', 500);
+  }
+});
+
+/**
+ * POST /api/admin/basket-analysis/approve-top
+ * Duyệt nhanh Top N quy tắc Apriori chuẩn (Lift > 1, khác danh mục) sang bảng dish_pairings
+ * Body: { year?: number, limit?: number }
+ */
+router.post('/basket-analysis/approve-top', async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const { year, limit } = req.body || {};
+    const parsedYear = year ? Number(year) : undefined;
+    const parsedLimit = limit ? Number(limit) : 10;
+    const result = await BasketAnalysisService.approveTopRulesBatch({
+      year: parsedYear && !isNaN(parsedYear) ? parsedYear : undefined,
+      limit: parsedLimit,
+    });
+    sendSuccess(res, {
+      data: result,
+      message:
+        result.createdCount > 0
+          ? `Đã duyệt thêm ${result.createdCount} bộ gợi ý kết hợp sang trang Khách hàng`
+          : 'Tất cả quy tắc nổi bật nhất hiện đã được duyệt sẵn',
+    });
+  } catch (err: any) {
+    logger.error('Admin approve-top error:', err);
+    sendError(res, err?.message || 'Lỗi khi duyệt hàng loạt quy tắc', 500);
+  }
+});
+
+/**
+ * GET /api/admin/basket-analysis/itemsets
+ * Phần 1: Phân tích món ăn mua cùng nhau (Lọc khoảng ngày, Danh mục -> Món, 2..5 món, Đa/Cùng danh mục)
+ */
+router.get('/basket-analysis/itemsets', async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const num = (v: unknown) => (v !== undefined && v !== '' ? Number(v) : undefined);
+    const data = await BasketAnalysisService.queryFrequentItemsets({
+      startDate: req.query.startDate ? String(req.query.startDate) : undefined,
+      endDate: req.query.endDate ? String(req.query.endDate) : undefined,
+      categoryId: num(req.query.categoryId),
+      dishId: num(req.query.dishId),
+      groupSize: num(req.query.groupSize),
+      categoryMode: req.query.categoryMode === 'same' ? 'same' : 'multi',
+    });
+    sendSuccess(res, { data });
+  } catch (err) {
+    logger.error('Admin basket-analysis itemsets error:', err);
+    sendError(res, 'Lỗi khi phân tích món ăn mua cùng nhau', 500);
+  }
+});
+
+/**
+ * GET /api/admin/basket-analysis/dish-companions
+ * Phần 2: Lấy danh sách món có thể kết hợp & danh sách gợi ý đã lưu cho 1 món đang phân tích
+ */
+router.get('/basket-analysis/dish-companions', async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const dishId = req.query.dishId ? Number(req.query.dishId) : undefined;
+    const data = await BasketAnalysisService.getDishCompanionsAnalysis({
+      dishId: dishId && !isNaN(dishId) ? dishId : undefined,
+    });
+    sendSuccess(res, { data });
+  } catch (err) {
+    logger.error('Admin dish-companions get error:', err);
+    sendError(res, 'Lỗi khi tải dữ liệu gợi ý theo món ăn', 500);
+  }
+});
+
+/**
+ * POST /api/admin/basket-analysis/dish-companions
+ * Phần 2: Lưu danh sách món gợi ý đã chọn cho món đang phân tích vào dish_pairings
+ */
+router.post('/basket-analysis/dish-companions', async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const { anchor_dish_id, companion_dish_ids } = req.body || {};
+    const anchorDishId = Number(anchor_dish_id);
+    if (!anchorDishId || isNaN(anchorDishId)) {
+      sendError(res, 'Vui lòng chọn món ăn cần lưu gợi ý', 400);
+      return;
+    }
+    const companionDishIds = Array.isArray(companion_dish_ids) ? companion_dish_ids.map(Number) : [];
+    const result = await BasketAnalysisService.saveDishCompanionList({
+      anchorDishId,
+      companionDishIds,
+    });
+    sendSuccess(res, {
+      data: result,
+      message:
+        result.savedCount > 0
+          ? `Đã lưu ${result.savedCount} món gợi ý kết hợp thành công`
+          : 'Đã cập nhật danh sách gợi ý kết hợp',
+    });
+  } catch (err: any) {
+    logger.error('Admin dish-companions save error:', err);
+    sendError(res, err?.message || 'Lỗi khi lưu danh sách gợi ý', 500);
+  }
+});
+
+/**
+ * GET /api/admin/basket-analysis/combo-proposals
+ * Phần 3: Đề xuất Combo tự động từ dữ liệu đơn hàng (Đa dạng danh mục 2..5 món / Cùng danh mục 2..3 món)
+ */
+router.get('/basket-analysis/combo-proposals', async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const num = (v: unknown) => (v !== undefined && v !== '' ? Number(v) : undefined);
+    const data = await BasketAnalysisService.getComboProposals({
+      mode: req.query.mode === 'same' ? 'same' : 'multi',
+      size: num(req.query.size),
+      categoryId: num(req.query.categoryId),
+    });
+    sendSuccess(res, { data });
+  } catch (err) {
+    logger.error('Admin combo-proposals error:', err);
+    sendError(res, 'Lỗi khi tải đề xuất combo tự động', 500);
   }
 });
 

@@ -210,7 +210,7 @@ export default function StoresPage() {
         <div className="rounded-2xl border border-stroke bg-white p-5 shadow-xs dark:border-dark-3 dark:bg-gray-dark">
           <p className="text-xs font-bold uppercase tracking-wider text-gray-500">Tổng chi nhánh</p>
           <p className="mt-2 text-2xl font-black text-dark dark:text-white">{stores.length} cơ sở</p>
-          <p className="mt-1 text-xs text-gray-400">Hệ thống cửa hàng Pizza & Pasta Inn</p>
+          <p className="mt-1 text-xs text-gray-400">Hệ thống cửa hàng Pizza Genie</p>
         </div>
         <div className="rounded-2xl border border-stroke bg-white p-5 shadow-xs dark:border-dark-3 dark:bg-gray-dark">
           <p className="text-xs font-bold uppercase tracking-wider text-emerald-600">Đang hoạt động</p>

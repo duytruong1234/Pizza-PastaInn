@@ -33,7 +33,6 @@ import {
   Ban,
   Heart,
   Printer,
-  Award,
   Copy,
   ShoppingBag,
 } from 'lucide-react';
@@ -503,9 +502,8 @@ export default function ProfilePage() {
   const [cancellingId, setCancellingId] = useState<number | null>(null);
   const [refreshingOrders, setRefreshingOrders] = useState(false);
 
-  // Vouchers & Loyalty states
+  // Vouchers states
   const [vouchersList, setVouchersList] = useState<any[]>([]);
-  const [loyaltySummary, setLoyaltySummary] = useState<any | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   // Profile Edit states
@@ -560,14 +558,20 @@ export default function ProfilePage() {
   }, []);
 
   useEffect(() => {
-    if (addressFormOpen || deleteConfirmOpen) {
-      document.body.style.overflow = 'hidden';
-    } else {
-      document.body.style.overflow = '';
-    }
-    return () => {
-      document.body.style.overflow = '';
+    if (!addressFormOpen && !deleteConfirmOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (deleteConfirmOpen) {
+          setDeleteConfirmOpen(false);
+          setAddressIdToDelete(null);
+        } else if (addressFormOpen) {
+          setAddressFormOpen(false);
+          resetAddressInputs();
+        }
+      }
     };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, [addressFormOpen, deleteConfirmOpen]);
 
   const handleLogout = () => {
@@ -598,22 +602,16 @@ export default function ProfilePage() {
         fetchSavedAddresses();
       }
       if (activeTab === 'general' || activeTab === 'vouchers') {
-        fetchVouchersAndLoyalty();
+        fetchVouchers();
       }
     }
   }, [activeTab, user, token]);
 
-  const fetchVouchersAndLoyalty = async () => {
+  const fetchVouchers = async () => {
     try {
-      const [voucherRes, loyaltyRes] = await Promise.all([
-        api.get('/vouchers'),
-        api.get('/vouchers/loyalty'),
-      ]);
+      const voucherRes = await api.get('/vouchers');
       if (voucherRes.data?.success && Array.isArray(voucherRes.data.data)) {
         setVouchersList(voucherRes.data.data);
-      }
-      if (loyaltyRes.data?.success && loyaltyRes.data.data) {
-        setLoyaltySummary(loyaltyRes.data.data);
       }
     } catch {
       // Ignore errors silently
@@ -734,6 +732,7 @@ export default function ProfilePage() {
         );
       }
     } catch (err) {
+      silentRefreshOrders();
       await showAlert(
         getApiErrorMessage(err) || 'Không thể hủy đơn lúc này, vui lòng thử lại.',
         'Không thể hủy đơn'
@@ -829,12 +828,12 @@ export default function ProfilePage() {
     if (!file || !user || !token) return;
 
     if (!file.type.startsWith('image/')) {
-      alert('Vui lòng chọn một tệp hình ảnh hợp lệ');
+      await showAlert(lang === 'en' ? 'Please select a valid image file.' : 'Vui lòng chọn một tệp hình ảnh hợp lệ.');
       return;
     }
 
     if (file.size > 2 * 1024 * 1024) {
-      alert('Dung lượng ảnh tối đa là 2MB');
+      await showAlert(lang === 'en' ? 'Maximum image size is 2MB.' : 'Dung lượng ảnh tối đa là 2MB.');
       return;
     }
 
@@ -860,11 +859,11 @@ export default function ProfilePage() {
         );
         setProfileMessage({ type: 'success', text: 'Cập nhật ảnh đại diện thành công!' });
       } else {
-        alert(json.message || 'Lỗi khi tải ảnh đại diện');
+        await showAlert(json.message || (lang === 'en' ? 'Failed to upload avatar.' : 'Lỗi khi tải ảnh đại diện.'));
       }
     } catch (err) {
       console.warn('Upload avatar error:', getApiErrorMessage(err));
-      alert('Lỗi kết nối máy chủ');
+      await showAlert(lang === 'en' ? 'Server connection error.' : 'Lỗi kết nối máy chủ.');
     } finally {
       setAvatarUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -882,7 +881,7 @@ export default function ProfilePage() {
       !selectedWard ||
       !receiverEmail.trim()
     ) {
-      alert('Vui lòng điền đầy đủ thông tin địa chỉ nhận hàng');
+      await showAlert(lang === 'en' ? 'Please fill in all delivery address fields.' : 'Vui lòng điền đầy đủ thông tin địa chỉ nhận hàng.');
       return;
     }
 
@@ -919,7 +918,7 @@ export default function ProfilePage() {
       }
     } catch (err) {
       console.warn('Submit address error:', getApiErrorMessage(err));
-      alert('Không thể lưu địa chỉ. Vui lòng kiểm tra kết nối mạng.');
+      await showAlert(lang === 'en' ? 'Could not save address. Please check your network.' : 'Không thể lưu địa chỉ. Vui lòng kiểm tra kết nối mạng.');
     } finally {
       setAddressesLoading(false);
     }
@@ -1002,46 +1001,74 @@ export default function ProfilePage() {
     switch (statusLower) {
       case 'pending':
         return (
-          <span className="inline-block px-3 py-1 rounded-full bg-orange-500/10 border border-orange-500/30 text-orange-500 text-[11px] font-extrabold uppercase tracking-wider">
+          <span className={`inline-block px-3 py-1 rounded-full border text-[11px] font-extrabold uppercase tracking-wider ${
+            isDark
+              ? 'bg-orange-500/12 border-orange-500/30 text-orange-400'
+              : 'bg-orange-50 border-orange-300 text-orange-800'
+          }`}>
             {lang === 'en' ? 'Pending' : 'Chờ xác nhận'}
           </span>
         );
       case 'confirmed':
         return (
-          <span className="inline-block px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-500 text-[11px] font-extrabold uppercase tracking-wider">
+          <span className={`inline-block px-3 py-1 rounded-full border text-[11px] font-extrabold uppercase tracking-wider ${
+            isDark
+              ? 'bg-amber-500/12 border-amber-500/30 text-amber-400'
+              : 'bg-amber-50 border-amber-300 text-amber-800'
+          }`}>
             {lang === 'en' ? 'Confirmed' : 'Đã xác nhận'}
           </span>
         );
       case 'preparing':
       case 'processing':
         return (
-          <span className="inline-block px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-500 text-[11px] font-extrabold uppercase tracking-wider">
+          <span className={`inline-block px-3 py-1 rounded-full border text-[11px] font-extrabold uppercase tracking-wider ${
+            isDark
+              ? 'bg-amber-500/12 border-amber-500/30 text-amber-400'
+              : 'bg-amber-50 border-amber-300 text-amber-800'
+          }`}>
             {lang === 'en' ? 'Preparing' : 'Đang chuẩn bị'}
           </span>
         );
       case 'shipped':
       case 'delivering':
         return (
-          <span className="inline-block px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/30 text-blue-500 text-[11px] font-extrabold uppercase tracking-wider">
+          <span className={`inline-block px-3 py-1 rounded-full border text-[11px] font-extrabold uppercase tracking-wider ${
+            isDark
+              ? 'bg-blue-500/12 border-blue-500/30 text-blue-400'
+              : 'bg-blue-50 border-blue-300 text-blue-800'
+          }`}>
             {lang === 'en' ? 'Delivering' : 'Đang giao hàng'}
           </span>
         );
       case 'arrived':
       case 'completed':
         return (
-          <span className="inline-block px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-500 text-[11px] font-extrabold uppercase tracking-wider">
+          <span className={`inline-block px-3 py-1 rounded-full border text-[11px] font-extrabold uppercase tracking-wider ${
+            isDark
+              ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-400'
+              : 'bg-emerald-50 border-emerald-300 text-emerald-800'
+          }`}>
             {lang === 'en' ? 'Completed' : 'Hoàn thành'}
           </span>
         );
       case 'cancelled':
         return (
-          <span className="inline-block px-3 py-1 rounded-full bg-red-500/10 border border-red-500/30 text-red-500 text-[11px] font-extrabold uppercase tracking-wider">
+          <span className={`inline-block px-3 py-1 rounded-full border text-[11px] font-extrabold uppercase tracking-wider ${
+            isDark
+              ? 'bg-red-500/12 border-red-500/30 text-red-400'
+              : 'bg-red-50 border-red-300 text-red-700'
+          }`}>
             {lang === 'en' ? 'Cancelled' : 'Đã hủy'}
           </span>
         );
       default:
         return (
-          <span className="inline-block px-3 py-1 rounded-full bg-zinc-500/10 border border-zinc-500/30 text-zinc-400 text-[11px] font-extrabold uppercase tracking-wider">
+          <span className={`inline-block px-3 py-1 rounded-full border text-[11px] font-extrabold uppercase tracking-wider ${
+            isDark
+              ? 'bg-zinc-500/12 border-zinc-500/30 text-zinc-300'
+              : 'bg-zinc-100 border-zinc-300 text-zinc-700'
+          }`}>
             {status}
           </span>
         );
@@ -1090,7 +1117,7 @@ export default function ProfilePage() {
       case 'password':
         return lang === 'en' ? 'Change Password' : 'Đổi mật khẩu';
       case 'vouchers':
-        return lang === 'en' ? 'Rewards & Vouchers' : 'Kho ưu đãi & Tích điểm';
+        return lang === 'en' ? 'Vouchers' : 'Kho mã giảm giá';
       case 'wishlist':
         return lang === 'en' ? 'Saved Favorites' : 'Món yêu thích đã lưu';
       default:
@@ -1101,14 +1128,18 @@ export default function ProfilePage() {
   if (!isMounted || !user) {
     return (
       <div
-        className={`min-h-screen flex flex-col justify-center items-center ${
-          isDark ? 'bg-[#0e0c0a] text-white' : 'bg-[#f6f6f7] text-zinc-800'
+        className={`min-h-screen flex flex-col justify-center items-center bg-transparent px-4 ${
+          isDark ? 'text-white' : 'text-zinc-800'
         }`}
       >
-        <Loader2 className="animate-spin text-[#007a3f] w-10 h-10 mb-4" />
-        <p className="text-zinc-500 text-sm font-bold uppercase tracking-wider">
-          {lang === 'en' ? 'Loading profile...' : 'Đang tải hồ sơ...'}
-        </p>
+        <div className={`flex flex-col items-center px-8 py-6 rounded-2xl border backdrop-blur-md shadow-sm ${
+          isDark ? 'bg-[#161311]/90 border-white/10' : 'bg-white/95 border-[#e2d6c3]'
+        }`}>
+          <Loader2 className="animate-spin text-[#007a3f] w-10 h-10 mb-3" />
+          <p className={`text-sm font-bold uppercase tracking-wider ${isDark ? 'text-zinc-300' : 'text-[#3f3428]'}`}>
+            {lang === 'en' ? 'Loading profile...' : 'Đang tải hồ sơ...'}
+          </p>
+        </div>
       </div>
     );
   }
@@ -1117,11 +1148,11 @@ export default function ProfilePage() {
 
   return (
     <div
-      className={`min-h-screen font-sans flex flex-col transition-colors duration-300 ${
-        isDark ? 'bg-[#0e0c0a] text-white' : 'bg-[#f6f6f7] text-zinc-900'
+      className={`min-h-screen font-sans flex flex-col transition-colors duration-300 bg-transparent ${
+        isDark ? 'text-white' : 'text-zinc-900'
       }`}
     >
-      <HeaderClient storeName="Pizza&PastaInn" />
+      <HeaderClient storeName="Pizza Genie" />
 
       <main className="flex-1 max-w-6xl mx-auto px-4 md:px-6 py-8 md:py-10 w-full">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
@@ -1180,23 +1211,6 @@ export default function ProfilePage() {
                   >
                     {user.username}
                   </h3>
-                  {loyaltySummary && (
-                    <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
-                      <span
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider ${
-                          isDark
-                            ? 'bg-[#f5c043]/15 text-[#f5c043] border border-[#f5c043]/30'
-                            : 'bg-[#007a3f]/10 text-[#007a3f] border border-[#007a3f]/25'
-                        }`}
-                      >
-                        <Award size={11} />
-                        {loyaltySummary.tier_name}
-                      </span>
-                      <span className="text-[11px] font-bold text-zinc-500">
-                        {loyaltySummary.available_points} {lang === 'en' ? 'pts' : 'điểm'}
-                      </span>
-                    </div>
-                  )}
                 </div>
 
                 <input
@@ -1213,7 +1227,7 @@ export default function ProfilePage() {
                 {[
                   { id: 'general' as TabType, label: lang === 'en' ? 'My Profile' : 'Hồ sơ của tôi', icon: User },
                   { id: 'orders' as TabType, label: lang === 'en' ? 'Order History' : 'Lịch sử đơn hàng', icon: Package },
-                  { id: 'vouchers' as TabType, label: lang === 'en' ? 'Rewards & Vouchers' : 'Kho ưu đãi & Điểm', icon: Ticket },
+                  { id: 'vouchers' as TabType, label: lang === 'en' ? 'Vouchers' : 'Kho mã giảm giá', icon: Ticket },
                   {
                     id: 'wishlist' as TabType,
                     label: lang === 'en' ? `Saved Favorites (${wishlistItems.length})` : `Món yêu thích (${wishlistItems.length})`,
@@ -1325,8 +1339,12 @@ export default function ProfilePage() {
                       <div
                         className={`p-4 rounded-2xl flex items-start gap-3 border text-sm font-semibold ${
                           profileMessage.type === 'success'
-                            ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-500'
-                            : 'bg-red-500/10 border-red-500/20 text-red-500'
+                            ? isDark
+                              ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-300'
+                              : 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                            : isDark
+                              ? 'bg-red-500/12 border-red-500/30 text-red-300'
+                              : 'bg-red-50 border-red-300 text-[#b91c1c]'
                         }`}
                       >
                         {profileMessage.type === 'success' ? (
@@ -2046,8 +2064,8 @@ export default function ProfilePage() {
                                         <strong
                                           className={
                                             order.payment_status === 'paid'
-                                              ? 'text-emerald-500 font-bold'
-                                              : 'text-amber-500 font-bold'
+                                              ? isDark ? 'text-emerald-400 font-bold' : 'text-emerald-700 font-bold'
+                                              : isDark ? 'text-amber-400 font-bold' : 'text-amber-700 font-bold'
                                           }
                                         >
                                           {order.payment_status === 'paid'
@@ -2430,7 +2448,7 @@ export default function ProfilePage() {
                                           {formatPrice(order.shipping_fee)}
                                         </span>
                                       ) : (
-                                        <span className="text-emerald-500 font-bold">
+                                        <span className={`font-bold ${isDark ? 'text-emerald-400' : 'text-emerald-700'}`}>
                                           {lang === 'en' ? 'Free' : 'Miễn phí'}
                                         </span>
                                       )}
@@ -2469,23 +2487,23 @@ export default function ProfilePage() {
                                             : 'bg-amber-50/70 border-amber-200 text-zinc-800'
                                         }`}
                                       >
-                                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-amber-500">
+                                        <span className={`text-[11px] font-extrabold uppercase tracking-wider ${isDark ? 'text-[#f5c043]' : 'text-amber-800'}`}>
                                           {lang === 'en'
                                             ? 'Scan VietQR to pay now'
                                             : 'Quét mã VietQR để thanh toán ngay'}
                                         </span>
                                         <div className="w-44 h-44 bg-white p-2 rounded-xl border border-zinc-200 shadow-sm">
                                           <img
-                                            src={`https://qr.sepay.vn/img?acc=0944368230&bank=MB&amount=${order.total_order}&des=PIZZA_INN_${order.order_id}`}
+                                            src={`https://qr.sepay.vn/img?acc=0385180172&bank=MB&amount=${order.total_order}&des=PIZZA_GENIE_${order.order_id}`}
                                             alt={`VietQR #${order.order_id}`}
                                             className="w-full h-full object-contain"
                                           />
                                         </div>
                                         <div className="text-[11px] leading-relaxed">
-                                          <p className="font-bold">MB Bank • 0944368230 • PIZZA&amp;PASTA INN</p>
+                                          <p className="font-bold">MB Bank • 0385180172 • NGUYỄN DUY TRƯỜNG</p>
                                           <p>
                                             {lang === 'en' ? 'Transfer note:' : 'Nội dung CK:'}{' '}
-                                            <strong className="font-mono">PIZZA_INN_{order.order_id}</strong>
+                                            <strong className="font-mono">PIZZA_GENIE_{order.order_id}</strong>
                                           </p>
                                         </div>
                                       </div>
@@ -2633,8 +2651,12 @@ export default function ProfilePage() {
                       <div
                         className={`p-4 rounded-2xl flex items-start gap-3 border text-sm font-semibold ${
                           passwordMessage.type === 'success'
-                            ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-500'
-                            : 'bg-red-500/10 border-red-500/20 text-red-500'
+                            ? isDark
+                              ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-300'
+                              : 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                            : isDark
+                              ? 'bg-red-500/12 border-red-500/30 text-red-300'
+                              : 'bg-red-50 border-red-300 text-[#b91c1c]'
                         }`}
                       >
                         {passwordMessage.type === 'success' ? (
@@ -2747,90 +2769,9 @@ export default function ProfilePage() {
               </div>
             )}
 
-            {/* Tab: Kho ưu đãi & Tích điểm */}
+            {/* Tab: Kho mã giảm giá */}
             {activeTab === 'vouchers' && (
               <div className="space-y-6 animate-fadeIn">
-                {/* Thẻ Thành Viên & Điểm Tích Lũy */}
-                {loyaltySummary && (
-                  <div
-                    className={`rounded-3xl p-6 md:p-7 border relative overflow-hidden ${
-                      isDark
-                        ? 'bg-gradient-to-br from-[#1f1911] via-[#151210] to-[#0e0c0a] border-[#f5c043]/30'
-                        : 'bg-gradient-to-br from-[#007a3f] to-[#00582d] text-white border-[#007a3f]'
-                    }`}
-                  >
-                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-5">
-                      <div className="space-y-2">
-                        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/15 backdrop-blur-sm text-xs font-extrabold uppercase tracking-wider">
-                          <Award size={15} className={isDark ? 'text-[#f5c043]' : 'text-[#ffd166]'} />
-                          <span>{loyaltySummary.tier_name}</span>
-                        </div>
-                        <h3 className={`text-2xl md:text-3xl font-black ${isDark ? 'text-white' : 'text-white'}`}>
-                          {loyaltySummary.available_points}{' '}
-                          {lang === 'en' ? 'available points' : 'điểm khả dụng'}
-                        </h3>
-                        <p className={`text-xs font-medium ${isDark ? 'text-zinc-400' : 'text-white/85'}`}>
-                          {lang === 'en' ? 'Direct discount at checkout:' : 'Quy đổi trực tiếp khi thanh toán:'}{' '}
-                          <strong className={isDark ? 'text-[#f5c043]' : 'text-[#ffd166]'}>
-                            {formatPrice(
-                              loyaltySummary.max_redeemable_vnd ??
-                                loyaltySummary.available_points * (loyaltySummary.point_value_vnd || 1000)
-                            )}
-                          </strong>{' '}
-                          {lang === 'en'
-                            ? `(${formatPrice(loyaltySummary.spend_per_point || 10000)} spent = 1 pt • 1 pt = ${formatPrice(
-                                loyaltySummary.point_value_vnd || 1000
-                              )})`
-                            : `(${formatPrice(loyaltySummary.spend_per_point || 10000)} chi tiêu = 1 điểm • 1 điểm = ${formatPrice(
-                                loyaltySummary.point_value_vnd || 1000
-                              )})`}
-                        </p>
-                      </div>
-
-                      <div
-                        className={`rounded-2xl p-4 min-w-[240px] border ${
-                          isDark
-                            ? 'bg-black/40 border-white/10 text-zinc-200'
-                            : 'bg-white/10 border-white/20 text-white'
-                        }`}
-                      >
-                        <div className="flex justify-between text-xs mb-1.5">
-                          <span className="opacity-80">
-                            {lang === 'en' ? 'Total accumulated spend:' : 'Tổng chi tiêu tích lũy:'}
-                          </span>
-                          <span className="font-extrabold">{formatPrice(loyaltySummary.total_spent)}</span>
-                        </div>
-                        <div className="flex justify-between text-xs mb-1.5">
-                          <span className="opacity-80">
-                            {lang === 'en' ? 'Total points earned:' : 'Tổng điểm đã tích:'}
-                          </span>
-                          <span className="font-bold">
-                            {loyaltySummary.earned_points} {lang === 'en' ? 'pts' : 'điểm'}
-                          </span>
-                        </div>
-                        <div className="flex justify-between text-xs">
-                          <span className="opacity-80">
-                            {lang === 'en' ? 'Points redeemed:' : 'Điểm đã sử dụng:'}
-                          </span>
-                          <span className="font-bold">
-                            {loyaltySummary.redeemed_points} {lang === 'en' ? 'pts' : 'điểm'}
-                          </span>
-                        </div>
-                        {loyaltySummary.next_tier_name && (
-                          <div className="mt-3 pt-2.5 border-t border-white/15 text-[11px]">
-                            {lang === 'en' ? 'Spend an extra' : 'Cần chi tiêu thêm'}{' '}
-                            <strong className={isDark ? 'text-[#f5c043]' : 'text-[#ffd166]'}>
-                              {formatPrice(loyaltySummary.amount_to_next_tier)}
-                            </strong>{' '}
-                            {lang === 'en' ? 'to reach' : 'để thăng hạng'}{' '}
-                            <strong>{loyaltySummary.next_tier_name}</strong>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
                 {/* Danh sách Voucher đang hoạt động */}
                 <div>
                   <h3
@@ -2981,7 +2922,7 @@ export default function ProfilePage() {
                         }`}
                       >
                         <div>
-                          <div className="relative h-44 w-full bg-zinc-100 dark:bg-zinc-900 overflow-hidden">
+                          <div className={`relative h-44 w-full overflow-hidden ${isDark ? 'bg-zinc-900' : 'bg-zinc-100'}`}>
                             <img
                               src={
                                 dish.image?.startsWith('http')

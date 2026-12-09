@@ -14,7 +14,7 @@ import { Switch } from "@/components/FormElements/switch";
 import { ShowcaseSection } from "@/components/Layouts/showcase-section";
 
 export const metadata: Metadata = {
-  title: "Thành phần biểu mẫu - Pizza & Pasta Inn Admin",
+  title: "Thành phần biểu mẫu - Pizza Genie Admin",
 };
 
 export default function FormElementsPage() {

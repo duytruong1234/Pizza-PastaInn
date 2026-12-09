@@ -1,5 +1,54 @@
 import prisma from '../lib/prisma';
-import { normalizeCategory, getSimilarDishes } from './contentBasedService';
+import { BasketAnalysisService } from './basketAnalysisService';
+
+// Chuẩn hóa tên danh mục tương ứng với CSDL phục vụ lọc thống kê món bán chạy / đánh giá cao / nâng cấp Combo
+export function normalizeCategory(cat?: string | null): string | null {
+  if (!cat) return null;
+  const lower = cat.normalize('NFC').toLowerCase().trim();
+  if (lower === 'combo' || /\bcombo\b/iu.test(lower)) return null;
+  if (
+    lower.includes('drink') ||
+    lower.includes('nước') ||
+    lower.includes('nuoc') ||
+    lower.includes('đồ uống') ||
+    lower.includes('do uong') ||
+    lower.includes('bia') ||
+    lower.includes('juice') ||
+    lower.includes('soda') ||
+    lower.includes('pepsi') ||
+    lower.includes('sting') ||
+    lower.includes('aquafina')
+  ) {
+    return 'Drink';
+  }
+  if (lower.includes('pizza')) return 'Pizza';
+  if (
+    lower.includes('spaghetti') ||
+    lower.includes('pasta') ||
+    /(?<![\p{L}\p{N}])(mì|mi\s*y)(?![\p{L}\p{N}])/iu.test(lower)
+  ) {
+    return 'Spaghetti';
+  }
+  if (
+    lower.includes('gratin') ||
+    lower.includes('grantin') ||
+    lower.includes('risotto') ||
+    lower.includes('forno') ||
+    lower.includes('đút lò') ||
+    /(?<![\p{L}\p{N}])(cơm|com(?:\s*y)?)(?![\p{L}\p{N}])/iu.test(lower)
+  ) {
+    return 'Gratin / Risotto';
+  }
+  if (
+    lower.includes('salad') ||
+    lower.includes('side') ||
+    lower.includes('khai vị') ||
+    lower.includes('món phụ')
+  ) {
+    return 'Salad / Side Dish';
+  }
+  return null;
+}
 
 const EXCLUDED_DISH_IDS = new Set([62, 63, 64, 65]);
 const COMBO_ONLY_BREAD_IDS = new Set([62, 63, 64]);
@@ -543,20 +592,31 @@ export const getHistoryBasedSuggestions = async (userId: number, limit = 6) => {
 
   let allSuggestions: any[] = [];
 
-  // 1. Lay mon lien quan dua tren nguyen lieu & khau vi (Content-Based Cosine Similarity co trong so tan suat dat mon)
+  // 1. Lấy các món kết hợp được Admin phê duyệt (dish_pairings) & dự phòng từ tập luật Apriori (Lift > 1)
   for (const [dishId, anchorQty] of topOrderedEntries) {
     try {
       const anchorName = dishNameMap.get(dishId);
       const freqWeight = 0.88 + 0.12 * (anchorQty / maxAnchorOrders);
-      const similarDishes = await getSimilarDishes(dishId, 10);
+      const pairedDishes = await BasketAnalysisService.getHybridDishPairings(dishId, 6);
       allSuggestions = allSuggestions.concat(
-        similarDishes
-          .filter((s) => (!isStrictlyVegUser ? true : s.dish_type === 'chay'))
-          .map((s) => ({
-            ...s,
-            similarity_score: Math.round(s.similarity_score * freqWeight * 1000) / 1000,
-            match_reasons: anchorName ? [`Vì bạn đã đặt ${anchorName}`] : s.match_reasons,
-          }))
+        pairedDishes
+          .filter((s) => {
+            if (!isStrictlyVegUser) return true;
+            const isDrink = normalizeCategory(s.category || s.dish_name) === 'Drink';
+            return s.dish_type === 'chay' || isDrink;
+          })
+          .map((s, idx) => {
+            const baseRank = s.source === 'admin_curated' ? 0.96 - idx * 0.02 : 0.85 - idx * 0.02;
+            return {
+              ...s,
+              similarity_score: Math.round(baseRank * freqWeight * 1000) / 1000,
+              match_reasons: anchorName
+                ? [`Hay gọi kèm với ${anchorName}`]
+                : s.reason
+                  ? [s.reason]
+                  : ['Gợi ý kết hợp tròn vị'],
+            };
+          })
       );
     } catch {
       // Ignore errors for individual dish
@@ -654,14 +714,14 @@ export const getHistoryBasedSuggestions = async (userId: number, limit = 6) => {
   return finalSuggestions;
 };
 
-// Goi y combo dua tren gio hang
+// Gợi ý combo dựa trên giỏ hàng (chỉ hiển thị khi có ít nhất 2 món trong giỏ trùng với các thành phần của Combo)
 export const suggestCombosForCart = async (dishIds: number[]) => {
-  if (!dishIds || dishIds.length === 0) return [];
+  if (!dishIds || dishIds.length < 2) return [];
 
   const validCartIds = [
     ...new Set(dishIds.map(Number).filter((id) => !isNaN(id) && !EXCLUDED_DISH_IDS.has(id))),
   ];
-  if (validCartIds.length === 0) return [];
+  if (validCartIds.length < 2) return [];
 
   const [activeCombos, garlicBreadRef] = await Promise.all([
     prisma.combo.findMany({
@@ -700,25 +760,27 @@ export const suggestCombosForCart = async (dishIds: number[]) => {
     let matchedFoodCount = 0;
 
     for (const group of combo.groups) {
+      const slotCapacity = Math.max(1, group.max_select || group.min_select || 1);
+      let groupMatched = 0;
+
       for (const item of group.combo_items) {
+        if (groupMatched >= slotCapacity) break;
         const dish = item.dish_price?.dish;
         if (!dish || EXCLUDED_DISH_IDS.has(dish.dish_id) || !dish.dish_status) continue;
-        if (validCartIds.includes(dish.dish_id)) {
-          if (!matchedDishIds.has(dish.dish_id)) {
-            matchedDishIds.add(dish.dish_id);
-            matchedDishes.push(dish.dish_name);
-            const normCat = normalizeCategory(dish.category?.category_name || dish.dish_name);
-            if (normCat !== 'Drink') {
-              matchedFoodCount++;
-            }
+        if (validCartIds.includes(dish.dish_id) && !matchedDishIds.has(dish.dish_id)) {
+          matchedDishIds.add(dish.dish_id);
+          matchedDishes.push(dish.dish_name);
+          groupMatched++;
+          const normCat = normalizeCategory(dish.category?.category_name || dish.dish_name);
+          if (normCat !== 'Drink') {
+            matchedFoodCount++;
           }
         }
       }
     }
 
-    // Phải khớp ít nhất 1 món ăn chính/phụ trong giỏ (hoặc khớp >= 2 món), tránh gợi ý Combo 735k khi giỏ chỉ có 1 lon nước ngọt
-    if (matchedDishIds.size === 0) continue;
-    if (matchedFoodCount === 0 && matchedDishIds.size < 2) continue;
+    // Chỉ gợi ý Combo khi có ít nhất 2 món trong giỏ trùng với các thành phần của Combo (và có ít nhất 1 món ăn)
+    if (matchedDishIds.size < 2 || matchedFoodCount === 0) continue;
 
     let totalBundlePrice = 0;
     const groupSummaries: string[] = [];
@@ -799,20 +861,13 @@ export const suggestCombosForCart = async (dishIds: number[]) => {
     });
   }
 
-  // Nếu có combo khớp từ 2 món trở lên trong giỏ hàng, ưu tiên giữ các combo này
-  const maxMatched = Math.max(...suggestions.map((s) => s.matched_count), 0);
-  let filteredSuggestions = suggestions;
-  if (maxMatched >= 2) {
-    filteredSuggestions = suggestions.filter((s) => s.matched_count >= 2);
-  }
-
   // Sắp xếp: Ưu tiên số món trùng khớp giảm dần, sau đó mức tiết kiệm giảm dần
-  filteredSuggestions.sort((a, b) => {
+  suggestions.sort((a, b) => {
     if (b.matched_count !== a.matched_count) {
       return b.matched_count - a.matched_count;
     }
     return b.savings - a.savings;
   });
 
-  return filteredSuggestions.slice(0, 3);
+  return suggestions.slice(0, 3);
 };

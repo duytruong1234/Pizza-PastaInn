@@ -1,22 +1,23 @@
 import { Request, Response } from 'express';
 import { sendSuccess, sendError } from '../utils/response';
 import prisma from '../lib/prisma';
+import { AuthRequest } from '../middleware/auth';
 
 export class ReviewController {
   /**
    * Tạo đánh giá mới (POST /api/reviews)
-   * Accepts: { comment, image_url, order_id, user_id, item_ratings: { dish_name, dish_image, rating_star }[] }
+   * Yêu cầu JWT — user_id lấy từ req.user.user_id
    */
-  static async createReview(req: Request, res: Response) {
+  static async createReview(req: AuthRequest, res: Response) {
     try {
-      const { comment, image_url, order_id, user_id, item_ratings } = req.body;
+      if (!req.user) {
+        return sendError(res, 'Vui lòng đăng nhập để gửi đánh giá', 401);
+      }
+
+      const { comment, image_url, order_id, item_ratings } = req.body;
 
       if (!order_id) {
         return sendError(res, 'Order ID is required to submit a review', 400);
-      }
-
-      if (!user_id) {
-        return sendError(res, 'User ID is required to submit a review', 400);
       }
 
       if (!item_ratings || !Array.isArray(item_ratings) || item_ratings.length === 0) {
@@ -31,7 +32,7 @@ export class ReviewController {
       }
 
       const parsedOrderId = parseInt(String(order_id));
-      const parsedUserId = parseInt(String(user_id));
+      const parsedUserId = req.user.user_id;
 
       // Verify order exists, is completed, and belongs to the user
       const order = await prisma.order.findUnique({
@@ -123,7 +124,7 @@ export class ReviewController {
         prisma.shopReview.findMany({
           where: { is_visible: true },
           include: {
-            user: { select: { username: true, email: true } },
+            user: { select: { username: true } },
             item_ratings: {
               select: {
                 id: true,
@@ -160,17 +161,17 @@ export class ReviewController {
   /**
    * Kiểm tra xem order có thể review được không (GET /api/reviews/order-check/:orderId)
    */
-  static async checkOrderReviewEligibility(req: Request, res: Response) {
+  static async checkOrderReviewEligibility(req: AuthRequest, res: Response) {
     try {
+      if (!req.user) {
+        return sendError(res, 'Vui lòng đăng nhập để kiểm tra đơn hàng', 401);
+      }
+
       const orderId = parseInt(String(req.params.orderId));
-      const userId = parseInt(req.query.user_id as string);
+      const userId = req.user.user_id;
 
       if (isNaN(orderId)) {
         return sendError(res, 'Invalid order ID', 400);
-      }
-
-      if (isNaN(userId)) {
-        return sendError(res, 'User ID is required', 400);
       }
 
       // Fetch order with items
@@ -260,10 +261,14 @@ export class ReviewController {
   /**
    * Cập nhật đánh giá (PATCH /api/reviews/:id)
    */
-  static async updateReview(req: Request, res: Response) {
+  static async updateReview(req: AuthRequest, res: Response) {
     try {
+      if (!req.user) {
+        return sendError(res, 'Vui lòng đăng nhập để sửa đánh giá', 401);
+      }
+
       const reviewId = parseInt(String(req.params.id));
-      const { comment, image_url, user_id, item_ratings } = req.body;
+      const { comment, image_url, item_ratings } = req.body;
 
       if (isNaN(reviewId)) {
         return sendError(res, 'Invalid review ID', 400);
@@ -278,8 +283,9 @@ export class ReviewController {
         return sendError(res, 'Review not found', 404);
       }
 
-      // Check ownership
-      if (user_id && existingReview.user_id && existingReview.user_id !== parseInt(String(user_id))) {
+      // Check ownership strictly via verified JWT user
+      const isAdmin = req.user.role === 'admin';
+      if (!isAdmin && existingReview.user_id !== req.user.user_id) {
         return sendError(res, 'You do not have permission to edit this review', 403);
       }
 
@@ -342,10 +348,13 @@ export class ReviewController {
    * Xóa đánh giá (DELETE /api/reviews/:id)
    * Item ratings are auto-deleted via onDelete: Cascade
    */
-  static async deleteReview(req: Request, res: Response) {
+  static async deleteReview(req: AuthRequest, res: Response) {
     try {
+      if (!req.user) {
+        return sendError(res, 'Vui lòng đăng nhập để xóa đánh giá', 401);
+      }
+
       const reviewId = parseInt(String(req.params.id));
-      const { user_id } = req.query;
 
       if (isNaN(reviewId)) {
         return sendError(res, 'Invalid review ID', 400);
@@ -359,8 +368,9 @@ export class ReviewController {
         return sendError(res, 'Review not found', 404);
       }
 
-      // Check ownership
-      if (user_id && existingReview.user_id && existingReview.user_id !== parseInt(String(user_id as string))) {
+      // Check ownership strictly via verified JWT user
+      const isAdmin = req.user.role === 'admin';
+      if (!isAdmin && existingReview.user_id !== req.user.user_id) {
         return sendError(res, 'You do not have permission to delete this review', 403);
       }
 

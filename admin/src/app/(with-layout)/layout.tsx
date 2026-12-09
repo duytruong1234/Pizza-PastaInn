@@ -13,7 +13,10 @@ export default function WithLayout({ children }: PropsWithChildren) {
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-gray-2 dark:bg-[#020d1a]">
           <Header />
 
-          <main className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain p-3 sm:p-4 md:p-6 xl:p-7">
+          <main
+            id="admin-main-scroll"
+            className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain p-3 sm:p-4 md:p-6 xl:p-7"
+          >
             <div className="isolate mx-auto min-w-0 w-full max-w-screen-2xl">
               {children}
             </div>

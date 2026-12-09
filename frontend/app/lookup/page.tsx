@@ -4,7 +4,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import HeaderClient from '@/components/HeaderClient';
 import Footer from '@/components/Footer';
 import Image from 'next/image';
-import { Search, Phone, Calendar, Clock, CreditCard, Package, AlertCircle, ChevronDown, ChevronUp, MapPin, User, Mail, FileText, X, RotateCcw, Ban, Printer } from 'lucide-react';
+import { Search, Phone, Calendar, Clock, CreditCard, Package, AlertCircle, ChevronDown, ChevronUp, MapPin, User, Mail, FileText, X, RotateCcw, Ban, Printer, Copy, Check } from 'lucide-react';
 import { formatPrice } from '@/lib/utils';
 import { printOrderReceipt } from '@/lib/printReceipt';
 import { shouldBypassNextImageOptimization } from '@/lib/image';
@@ -14,6 +14,7 @@ import { useRouter } from 'next/navigation';
 import { API_BASE, BACKEND_URL } from '@/lib/config';
 import PizzaTracker, { isActiveOrderStatus } from '@/components/PizzaTracker';
 import { reorderOrderItems } from '@/lib/reorder';
+import { useAuthStore } from '@/store/authStore';
 
 interface Topping {
   topping_id: number;
@@ -108,6 +109,7 @@ interface Order {
     store_name: string;
     address: string;
   };
+  order_access_token?: string;
 }
 
 export default function OrderLookupPage() {
@@ -125,6 +127,17 @@ export default function OrderLookupPage() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [error, setError] = useState('');
   const [expandedOrders, setExpandedOrders] = useState<Record<number, boolean>>({});
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
+
+  const handleCopyTransferNote = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedCode(code);
+      setTimeout(() => setCopiedCode((prev) => (prev === code ? null : prev)), 2000);
+    } catch {
+      await showAlert(isEn ? 'Could not copy automatically. Please copy manually.' : 'Không thể sao chép tự động, vui lòng bôi đen để sao chép.');
+    }
+  };
 
   // Restore previous lookup from localStorage if exists
   useEffect(() => {
@@ -189,8 +202,14 @@ export default function OrderLookupPage() {
 
     setCancellingId(order.order_id);
     try {
+      const headers: Record<string, string> = {};
+      const token = useAuthStore.getState().token;
+      if (token) headers.Authorization = `Bearer ${token}`;
+      if (order.order_access_token) headers['X-Order-Token'] = order.order_access_token;
+
       const res = await fetch(`${API_BASE}/orders/${order.order_id}/cancel`, {
         method: 'POST',
+        headers,
       });
       const json = await res.json();
       if (res.ok && json.success) {
@@ -202,6 +221,7 @@ export default function OrderLookupPage() {
           )
         );
       } else {
+        await silentRefresh(phoneNumber);
         await showAlert(
           json.message || 'Đơn hàng đã chuyển trạng thái xử lý, vui lòng liên hệ hotline.',
           'Không thể hủy đơn'
@@ -231,26 +251,33 @@ export default function OrderLookupPage() {
       return;
     }
 
+    if (!/^0\d{9,10}$/.test(trimmedPhone)) {
+      setError('Vui lòng nhập đúng số điện thoại đặt hàng (10–11 chữ số bắt đầu bằng 0, không nhập mã đơn hàng).');
+      return;
+    }
+
     setLoading(true);
     setError('');
     setSearched(true);
     setOrders([]);
 
     try {
-      const res = await fetch(`${API_BASE}/orders/phone/${trimmedPhone}`);
+      const token = useAuthStore.getState().token;
+      const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+      const res = await fetch(`${API_BASE}/orders/phone/${encodeURIComponent(trimmedPhone)}`, { headers });
+      const json = await res.json().catch(() => null);
       if (res.ok) {
-        const json = await res.json();
-        if (json.success && json.data) {
+        if (json?.success && json.data) {
           setOrders(json.data);
           if (json.data.length > 0) {
             setExpandedOrders({ [json.data[0].order_id]: true });
           }
           localStorage.setItem('lookup_phone_number', trimmedPhone);
         } else {
-          setError(json.message || 'Không tìm thấy đơn hàng nào khớp với số điện thoại này');
+          setError(json?.message || 'Không tìm thấy đơn hàng nào khớp với số điện thoại này');
         }
       } else {
-        setError('Đã xảy ra lỗi khi kết nối máy chủ. Vui lòng thử lại sau.');
+        setError(json?.message || 'Đã xảy ra lỗi khi tra cứu đơn hàng. Vui lòng thử lại sau.');
       }
     } catch (err) {
       console.error('Error looking up orders:', err);
@@ -265,7 +292,11 @@ export default function OrderLookupPage() {
     switch (statusLower) {
       case 'pending':
         return (
-          <span className="px-3 py-1 rounded-full bg-amber-500/12 border border-amber-500/30 text-amber-500 text-[11px] font-black uppercase tracking-wider">
+          <span className={`px-3 py-1 rounded-full border text-[11px] font-black uppercase tracking-wider ${
+            isDark
+              ? 'bg-amber-500/12 border-amber-500/30 text-amber-400'
+              : 'bg-amber-50 border-amber-300 text-amber-800'
+          }`}>
             {isEn ? 'Pending' : 'Chờ xác nhận'}
           </span>
         );
@@ -273,33 +304,53 @@ export default function OrderLookupPage() {
       case 'preparing':
       case 'processing':
         return (
-          <span className="px-3 py-1 rounded-full bg-blue-500/12 border border-blue-500/30 text-blue-500 text-[11px] font-black uppercase tracking-wider">
+          <span className={`px-3 py-1 rounded-full border text-[11px] font-black uppercase tracking-wider ${
+            isDark
+              ? 'bg-blue-500/12 border-blue-500/30 text-blue-400'
+              : 'bg-blue-50 border-blue-300 text-blue-800'
+          }`}>
             {isEn ? 'Preparing' : 'Đang chuẩn bị'}
           </span>
         );
       case 'shipped':
       case 'delivering':
         return (
-          <span className="px-3 py-1 rounded-full bg-indigo-500/12 border border-indigo-500/30 text-indigo-500 text-[11px] font-black uppercase tracking-wider">
+          <span className={`px-3 py-1 rounded-full border text-[11px] font-black uppercase tracking-wider ${
+            isDark
+              ? 'bg-indigo-500/12 border-indigo-500/30 text-indigo-400'
+              : 'bg-indigo-50 border-indigo-300 text-indigo-800'
+          }`}>
             {isEn ? 'Out for Delivery' : 'Đang giao hàng'}
           </span>
         );
       case 'arrived':
       case 'completed':
         return (
-          <span className="px-3 py-1 rounded-full bg-emerald-500/12 border border-emerald-500/30 text-emerald-500 text-[11px] font-black uppercase tracking-wider">
+          <span className={`px-3 py-1 rounded-full border text-[11px] font-black uppercase tracking-wider ${
+            isDark
+              ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-400'
+              : 'bg-emerald-50 border-emerald-300 text-emerald-800'
+          }`}>
             {isEn ? 'Completed' : 'Hoàn thành'}
           </span>
         );
       case 'cancelled':
         return (
-          <span className="px-3 py-1 rounded-full bg-red-500/12 border border-red-500/30 text-red-500 text-[11px] font-black uppercase tracking-wider">
+          <span className={`px-3 py-1 rounded-full border text-[11px] font-black uppercase tracking-wider ${
+            isDark
+              ? 'bg-red-500/12 border-red-500/30 text-red-400'
+              : 'bg-red-50 border-red-300 text-red-700'
+          }`}>
             {isEn ? 'Cancelled' : 'Đã hủy'}
           </span>
         );
       default:
         return (
-          <span className="px-3 py-1 rounded-full bg-zinc-500/12 border border-zinc-500/30 text-zinc-400 text-[11px] font-black uppercase tracking-wider">
+          <span className={`px-3 py-1 rounded-full border text-[11px] font-black uppercase tracking-wider ${
+            isDark
+              ? 'bg-zinc-500/12 border-zinc-500/30 text-zinc-300'
+              : 'bg-zinc-100 border-zinc-300 text-zinc-700'
+          }`}>
             {status}
           </span>
         );
@@ -328,17 +379,17 @@ export default function OrderLookupPage() {
   };
 
   return (
-    <div className={`min-h-screen font-sans flex flex-col transition-colors duration-300 ${isDark ? 'bg-[#0e0c0a] text-white' : 'bg-[#f6f6f7] text-zinc-900'}`}>
-      <HeaderClient storeName="Pizza&PastaInn" />
+    <div className={`min-h-screen font-sans flex flex-col transition-colors duration-300 bg-transparent ${isDark ? 'text-white' : 'text-zinc-900'}`}>
+      <HeaderClient storeName="Pizza Genie" />
 
-      <main className="flex-1 max-w-4xl mx-auto px-4 md:px-6 py-10 md:py-14 w-full select-none">
+      <main className="flex-1 max-w-4xl mx-auto px-4 md:px-6 py-10 md:py-14 w-full">
 
         {/* Page Header */}
         <div className="text-center space-y-2 mb-8">
-          <h1 className={`text-3xl md:text-4xl font-black tracking-tight uppercase leading-tight ${isDark ? 'text-white' : 'text-zinc-900'}`}>
+          <h1 className={`text-3xl md:text-4xl font-black tracking-tight uppercase leading-tight ${isDark ? 'text-white' : 'text-[#1c1208] drop-shadow-[0_1px_0_rgba(255,255,255,0.85)]'}`}>
             {isEn ? 'TRACK YOUR ORDER' : 'TRA CỨU ĐƠN HÀNG'}
           </h1>
-          <p className={`text-xs md:text-sm max-w-xl mx-auto font-medium ${isDark ? 'text-zinc-400' : 'text-zinc-600'}`}>
+          <p className={`text-xs md:text-sm max-w-xl mx-auto font-medium ${isDark ? 'text-zinc-400' : 'text-[#3f3428]'}`}>
             {isEn
               ? 'Enter the phone number used when placing your order to check live status and invoice details.'
               : 'Nhập số điện thoại bạn đã dùng khi đặt bánh để xem tiến trình xử lý và chi tiết hóa đơn.'}
@@ -422,11 +473,15 @@ export default function OrderLookupPage() {
         {/* Results List */}
         <div className="space-y-5">
           {loading && (
-            <div className="text-center py-14 flex flex-col items-center gap-3">
-              <div className="w-9 h-9 border-3 border-[#f5c043] border-t-transparent rounded-full animate-spin" />
-              <p className="text-zinc-500 text-xs font-bold uppercase tracking-wider">
-                {isEn ? 'Loading your orders...' : 'Đang tải danh sách đơn hàng...'}
-              </p>
+            <div className="text-center py-10 flex justify-center">
+              <div className={`inline-flex flex-col items-center gap-3 px-8 py-6 rounded-2xl border backdrop-blur-md shadow-sm ${
+                isDark ? 'bg-[#161311]/90 border-white/10' : 'bg-white/94 border-[#e2d6c3]'
+              }`}>
+                <div className={`w-9 h-9 border-3 border-t-transparent rounded-full animate-spin ${isDark ? 'border-[#f5c043]' : 'border-[#007a3f]'}`} />
+                <p className={`text-xs font-bold uppercase tracking-wider ${isDark ? 'text-zinc-300' : 'text-[#3f3428]'}`}>
+                  {isEn ? 'Loading your orders...' : 'Đang tải danh sách đơn hàng...'}
+                </p>
+              </div>
             </div>
           )}
 
@@ -625,7 +680,11 @@ export default function OrderLookupPage() {
                             <Clock size={15} className="text-zinc-500 mt-0.5 shrink-0" />
                             <span>
                               {isEn ? 'Payment Status:' : 'Trạng thái thanh toán:'}{' '}
-                              <strong className={order.payment_status === 'paid' ? 'text-emerald-500 font-bold' : 'text-amber-500 font-bold'}>
+                              <strong className={
+                                order.payment_status === 'paid'
+                                  ? isDark ? 'text-emerald-400 font-bold' : 'text-emerald-700 font-bold'
+                                  : isDark ? 'text-amber-400 font-bold' : 'text-amber-700 font-bold'
+                              }>
                                 {order.payment_status === 'paid'
                                   ? isEn
                                     ? 'Paid'
@@ -871,7 +930,7 @@ export default function OrderLookupPage() {
                             {order.shipping_fee > 0 ? (
                               <span className={isDark ? 'text-zinc-200' : 'text-zinc-800'}>{formatPrice(order.shipping_fee)}</span>
                             ) : (
-                              <span className="text-emerald-500 font-bold">{isEn ? 'Free' : 'Miễn phí'}</span>
+                              <span className={`font-bold ${isDark ? 'text-emerald-400' : 'text-emerald-700'}`}>{isEn ? 'Free' : 'Miễn phí'}</span>
                             )}
                           </div>
                           {order.discount_amount > 0 && (
@@ -905,16 +964,42 @@ export default function OrderLookupPage() {
                               </span>
                               <div className="w-44 h-44 bg-white p-2 rounded-xl border border-zinc-200 shadow-sm">
                                 <img
-                                  src={`https://qr.sepay.vn/img?acc=0944368230&bank=MB&amount=${order.total_order}&des=PIZZA_INN_${order.order_id}`}
+                                  src={`https://qr.sepay.vn/img?acc=0385180172&bank=MB&amount=${order.total_order}&des=PIZZA_GENIE_${order.order_id}`}
                                   alt={`VietQR #${order.order_id}`}
                                   className="w-full h-full object-contain"
                                 />
                               </div>
-                              <div className="text-[11px] leading-relaxed">
-                                <p className="font-bold">MB Bank • 0944368230 • PIZZA&amp;PASTA INN</p>
-                                <p>
-                                  {isEn ? 'Transfer Note:' : 'Nội dung CK:'} <strong className="font-mono">PIZZA_INN_{order.order_id}</strong>
-                                </p>
+                              <div className="text-[11px] leading-relaxed space-y-1.5">
+                                <p className="font-bold">MB Bank • 0385180172 • NGUYỄN DUY TRƯỜNG</p>
+                                <div className="flex items-center justify-center gap-2 flex-wrap">
+                                  <span>
+                                    {isEn ? 'Transfer Note:' : 'Nội dung CK:'}{' '}
+                                    <strong className="font-mono">PIZZA_GENIE_{order.order_id}</strong>
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopyTransferNote(`PIZZA_GENIE_${order.order_id}`)}
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10.5px] font-bold transition cursor-pointer ${
+                                      copiedCode === `PIZZA_GENIE_${order.order_id}`
+                                        ? 'bg-emerald-600 border-emerald-600 text-white'
+                                        : isDark
+                                          ? 'bg-white/10 border-white/15 text-[#f5c043] hover:bg-white/15'
+                                          : 'bg-white border-amber-300 text-amber-900 hover:bg-amber-100'
+                                    }`}
+                                  >
+                                    {copiedCode === `PIZZA_GENIE_${order.order_id}` ? (
+                                      <>
+                                        <Check size={11} />
+                                        <span>{isEn ? 'Copied' : 'Đã chép'}</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy size={11} />
+                                        <span>{isEn ? 'Copy' : 'Sao chép'}</span>
+                                      </>
+                                    )}
+                                  </button>
+                                </div>
                               </div>
                             </div>
                           )}
@@ -954,7 +1039,7 @@ export default function OrderLookupPage() {
                                 customer_email: order.customer_email,
                                 customer_address: order.user_address?.address_line || '',
                                 order_type: order.order_type,
-                                store_name: order.store?.store_name || 'Pizza & Pasta Inn',
+                                store_name: order.store?.store_name || 'Pizza Genie',
                                 payment_method: order.payment_method,
                                 payment_status: order.payment_status,
                                 order_status: order.order_status,

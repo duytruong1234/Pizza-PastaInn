@@ -3,6 +3,7 @@
     "target": "ES2020",
     "module": "commonjs",
     "lib": ["ES2020"],
+    "rootDir": ".",
     "outDir": "./dist",
     "strict": true,
     "esModuleInterop": true,
@@ -17,6 +18,6 @@
       "@/*": ["./src/*"]
     }
   },
-  "include": ["src/**/*", "prisma.config.ts", "prisma/**/*"],
+  "include": ["src/**/*", "tests/**/*", "prisma.config.ts", "prisma/**/*"],
   "exclude": ["node_modules", "dist"]
 }

@@ -1,10 +1,22 @@
 // Trang quản lý gợi ý kết hợp món ăn
 "use client";
+
 import { api, getApiErrorMessage } from "@/lib/api";
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo, useCallback } from "react";
+import { useRouter } from "next/navigation";
 import { Modal } from "@/components/ui/modal";
 import { Pagination } from "@/components/ui/pagination";
-import { Button } from "@/components/ui-elements/button";
+import {
+  BarChart3,
+  Check,
+  Loader2,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  Utensils,
+  X,
+} from "lucide-react";
 import { toast } from "sonner";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
@@ -32,47 +44,85 @@ interface DishPairingItem {
 
 interface DishPairing {
   pairing_id: number;
-  reason: string;
+  reason: string | null;
   created_at: string;
   items: DishPairingItem[];
 }
 
+function DishThumb({
+  image,
+  name,
+  sizeClass = "size-9",
+}: {
+  image: string | null | undefined;
+  name: string;
+  sizeClass?: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  const url = getImageUrl(image ?? null);
+
+  if (!url || failed) {
+    return (
+      <div
+        className={`${sizeClass} flex shrink-0 items-center justify-center rounded-lg border border-stroke bg-gray-50 text-gray-400 dark:border-dark-3 dark:bg-dark-2`}
+      >
+        <Utensils className="size-4" />
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={url}
+      alt={name}
+      onError={() => setFailed(true)}
+      className={`${sizeClass} shrink-0 rounded-lg border border-stroke bg-gray-50 object-cover dark:border-dark-3 dark:bg-dark-2`}
+    />
+  );
+}
+
 export default function DishPairingPage() {
+  const router = useRouter();
   const [pairings, setPairings] = useState<DishPairing[]>([]);
   const [dishes, setDishes] = useState<Dish[]>([]);
-  
+
   const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
   const [page, setPage] = useState(1);
-  const [limit] = useState(10);
+  const [limit, setLimit] = useState(10);
   const [total, setTotal] = useState(0);
+  const [summary, setSummary] = useState<{
+    totalAllGroups: number;
+    uniqueDishes: number;
+    avgItemsPerGroup: number;
+  } | null>(null);
   const [search, setSearch] = useState("");
-  
+
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
-  
+
   const [editingId, setEditingId] = useState<number | null>(null);
   const [reason, setReason] = useState("");
   const [selectedDishIds, setSelectedDishIds] = useState<number[]>([]);
-  
+  const [modalSearch, setModalSearch] = useState("");
+  const [modalCategory, setModalCategory] = useState("");
+
   const [deletingId, setDeletingId] = useState<number | null>(null);
 
-  useEffect(() => {
-    fetchPairings();
-  }, [page, search]);
-
-  useEffect(() => {
-    fetchDishes();
-  }, []);
-
-  const fetchPairings = async () => {
+  const fetchPairings = useCallback(async () => {
     try {
       setLoading(true);
-      const res = await api.get(`/api/admin/dish-pairings`, {
-        params: { page, limit, search }
+      const res = await api.get("/api/admin/dish-pairings", {
+        params: { page, limit, search: search.trim() || undefined },
       });
-      if (res.data && res.data.data) {
+      if (res.data?.data) {
         setPairings(res.data.data.pairings || []);
         setTotal(res.data.data.total || 0);
+        if (res.data.data.summary) {
+          setSummary(res.data.data.summary);
+        }
       }
     } catch (error) {
       toast.error("Không thể tải danh sách kết hợp món");
@@ -80,31 +130,42 @@ export default function DishPairingPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [page, limit, search]);
 
-  const fetchDishes = async () => {
-    try {
-      const res = await api.get('/api/admin/dishes-list');
-      if (res.data && res.data.data) {
-        setDishes(res.data.data);
+  useEffect(() => {
+    fetchPairings();
+  }, [fetchPairings]);
+
+  useEffect(() => {
+    const fetchDishes = async () => {
+      try {
+        const res = await api.get("/api/admin/dishes-list");
+        if (res.data?.data) {
+          setDishes(res.data.data);
+        }
+      } catch (error) {
+        toast.error("Không thể tải danh sách món ăn");
+        console.warn(getApiErrorMessage(error));
       }
-    } catch (error) {
-      toast.error("Không thể tải danh sách món ăn");
-      console.warn(getApiErrorMessage(error));
-    }
-  };
+    };
+    fetchDishes();
+  }, []);
 
   const openCreateModal = () => {
     setEditingId(null);
     setReason("");
     setSelectedDishIds([]);
+    setModalSearch("");
+    setModalCategory("");
     setIsModalOpen(true);
   };
 
   const openEditModal = (pairing: DishPairing) => {
     setEditingId(pairing.pairing_id);
     setReason(pairing.reason || "");
-    setSelectedDishIds(pairing.items.map((item) => item.dish_id));
+    setSelectedDishIds((pairing.items || []).map((item) => item.dish_id));
+    setModalSearch("");
+    setModalCategory("");
     setIsModalOpen(true);
   };
 
@@ -115,215 +176,324 @@ export default function DishPairingPage() {
 
   const handleSave = async () => {
     if (selectedDishIds.length < 2) {
-      toast.error("Vui lòng chọn ít nhất 2 món ăn để tạo kết hợp");
+      toast.error("Vui lòng chọn ít nhất 2 món ăn để tạo nhóm kết hợp");
       return;
     }
 
+    setSaving(true);
     try {
       if (editingId) {
         await api.put(`/api/admin/dish-pairings/${editingId}`, {
-          reason,
-          dish_ids: selectedDishIds
+          reason: reason.trim(),
+          dish_ids: selectedDishIds,
         });
         toast.success("Cập nhật nhóm kết hợp thành công");
       } else {
-        await api.post(`/api/admin/dish-pairings`, {
-          reason,
-          dish_ids: selectedDishIds
+        await api.post("/api/admin/dish-pairings", {
+          reason: reason.trim(),
+          dish_ids: selectedDishIds,
         });
-        toast.success("Thêm mới nhóm kết hợp thành công");
+        toast.success("Thêm nhóm kết hợp thành công");
       }
       setIsModalOpen(false);
       fetchPairings();
     } catch (error) {
       toast.error("Có lỗi xảy ra khi lưu nhóm kết hợp");
       console.warn(getApiErrorMessage(error));
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleDelete = async () => {
     if (!deletingId) return;
+    setDeleting(true);
     try {
       await api.delete(`/api/admin/dish-pairings/${deletingId}`);
-      toast.success("Xóa nhóm kết hợp thành công");
+      toast.success("Đã xóa nhóm kết hợp");
       setIsDeleteModalOpen(false);
+      setDeletingId(null);
       fetchPairings();
     } catch (error) {
       toast.error("Có lỗi xảy ra khi xóa nhóm kết hợp");
       console.warn(getApiErrorMessage(error));
+    } finally {
+      setDeleting(false);
     }
   };
 
   const toggleDishSelection = (dishId: number) => {
-    setSelectedDishIds(prev => 
-      prev.includes(dishId) 
-        ? prev.filter(id => id !== dishId)
+    setSelectedDishIds((prev) =>
+      prev.includes(dishId)
+        ? prev.filter((id) => id !== dishId)
         : [...prev, dishId]
     );
   };
 
-  const dishesByCategory = useMemo(() => {
+  const allCategories = useMemo(() => {
+    const names = new Set<string>();
+    dishes.forEach((d) => {
+      if (d.category?.category_name) names.add(d.category.category_name);
+    });
+    return Array.from(names);
+  }, [dishes]);
+
+  const filteredDishesByCategory = useMemo(() => {
+    const q = modalSearch.trim().toLowerCase();
     const grouped: Record<string, Dish[]> = {};
-    dishes.forEach(dish => {
-      const cat = dish.category?.category_name || 'Khác';
+
+    dishes.forEach((dish) => {
+      const cat = dish.category?.category_name || "Khác";
+      if (modalCategory && cat !== modalCategory) return;
+      if (
+        q &&
+        !dish.dish_name.toLowerCase().includes(q) &&
+        !cat.toLowerCase().includes(q)
+      ) {
+        return;
+      }
       if (!grouped[cat]) grouped[cat] = [];
       grouped[cat].push(dish);
     });
-    return grouped;
-  }, [dishes]);
 
-  const totalPages = Math.ceil(total / limit) || 1;
+    return grouped;
+  }, [dishes, modalSearch, modalCategory]);
+
+  const selectedDishes = useMemo(() => {
+    const map = new Map(dishes.map((d) => [d.dish_id, d]));
+    return selectedDishIds
+      .map((id) => map.get(id))
+      .filter((d): d is Dish => Boolean(d));
+  }, [dishes, selectedDishIds]);
+
+  const totalPages = Math.max(1, Math.ceil(total / limit));
 
   return (
-    <div className="p-4 sm:p-6">
-      {/* Header */}
-      <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+    <div className="space-y-5">
+      {/* Tiêu đề trang */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-dark dark:text-white">QUẢN LÝ MÓN ĂN KÈM</h1>
-          <p className="text-sm text-gray-500 mt-1">Thiết lập các nhóm món ăn kèm để hiển thị gợi ý khi khách hàng chọn món</p>
+          <h1 className="text-xl font-bold text-dark sm:text-2xl dark:text-white">
+            GỢI Ý VÀ KẾT HỢP MÓN ĂN
+          </h1>
+          <p className="mt-0.5 text-sm text-gray-500">
+            Quản lý các nhóm món ăn kèm hiển thị trên giao diện đặt món của khách hàng
+          </p>
         </div>
-        <Button 
-          label="Thêm nhóm kết hợp mới" 
-          variant="primary" 
-          size="small" 
-          onClick={openCreateModal}
-          icon={<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="size-4"><path d="M10.75 4.75a.75.75 0 0 0-1.5 0v4.5h-4.5a.75.75 0 0 0 0 1.5h4.5v4.5a.75.75 0 0 0 1.5 0v-4.5h4.5a.75.75 0 0 0 0-1.5h-4.5v-4.5Z" /></svg>}
-        />
-      </div>
 
-      {/* Summary Stats */}
-      <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="rounded-2xl border border-stroke bg-white p-5 shadow-xs dark:border-dark-3 dark:bg-gray-dark">
-          <p className="text-xs font-bold uppercase tracking-wider text-gray-500">Tổng nhóm kết hợp</p>
-          <p className="mt-2 text-2xl font-black text-dark dark:text-white">{total} nhóm</p>
-          <p className="mt-1 text-xs text-gray-400">Các bộ gợi ý món ăn kèm đã thiết lập</p>
-        </div>
-        <div className="rounded-2xl border border-stroke bg-white p-5 shadow-xs dark:border-dark-3 dark:bg-gray-dark">
-          <p className="text-xs font-bold uppercase tracking-wider text-emerald-600">Đang áp dụng</p>
-          <p className="mt-2 text-2xl font-black text-emerald-600">{total} nhóm</p>
-          <p className="mt-1 text-xs text-gray-400">Hiển thị trực tiếp khi khách chọn món</p>
-        </div>
-        <div className="rounded-2xl border border-stroke bg-white p-5 shadow-xs dark:border-dark-3 dark:bg-gray-dark">
-          <p className="text-xs font-bold uppercase tracking-wider text-primary">Món ăn tham gia</p>
-          <p className="mt-2 text-2xl font-black text-primary">
-            {new Set(pairings.flatMap((p) => (p.items || []).map((i) => i.dish_id))).size} món
-          </p>
-          <p className="mt-1 text-xs text-gray-400">Số món ăn xuất hiện trong các nhóm hiện tại</p>
-        </div>
-        <div className="rounded-2xl border border-stroke bg-white p-5 shadow-xs dark:border-dark-3 dark:bg-gray-dark">
-          <p className="text-xs font-bold uppercase tracking-wider text-amber-600">Trung bình món / nhóm</p>
-          <p className="mt-2 text-2xl font-black text-amber-600">
-            {pairings.length
-              ? (pairings.reduce((s, p) => s + (p.items?.length || 0), 0) / pairings.length).toFixed(1).replace(".", ",")
-              : 0}{" "}
-            món
-          </p>
-          <p className="mt-1 text-xs text-gray-400">Quy mô trung bình của mỗi nhóm kết hợp</p>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => router.push("/basket-analysis")}
+            className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-stroke bg-white px-3.5 py-2 text-sm font-medium text-dark transition hover:bg-gray-50 dark:border-dark-3 dark:bg-gray-dark dark:text-white dark:hover:bg-dark-2"
+          >
+            <BarChart3 className="size-4 text-gray-500" />
+            Phân tích & gợi ý kết hợp
+          </button>
+
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white transition hover:bg-opacity-90"
+          >
+            <Plus className="size-4" />
+            Thêm nhóm kết hợp
+          </button>
         </div>
       </div>
 
-      <div className="rounded-2xl border border-stroke bg-white px-5 pb-5 pt-6 shadow-sm sm:px-7.5 dark:border-dark-3 dark:bg-gray-dark">
-        {/* Tìm kiếm */}
-        <div className="mb-6 max-w-md">
-          <label className="mb-2 block text-sm font-medium text-dark dark:text-white">Tìm kiếm</label>
-          <div className="flex items-center">
+      {/* Khung danh sách */}
+      <div className="rounded-xl border border-stroke bg-white p-5 sm:p-6 dark:border-dark-3 dark:bg-gray-dark">
+        {/* Thanh tìm kiếm & bộ điều khiển */}
+        <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="relative w-full max-w-md">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-gray-400" />
             <input
               type="text"
-              placeholder="Tìm kiếm theo lý do gợi ý hoặc tên món..."
+              placeholder="Tìm theo tên món ăn hoặc ghi chú..."
               value={search}
-              onChange={(e) => { setSearch(e.target.value); setPage(1); }}
-              className="w-full rounded-lg border border-stroke bg-transparent px-4 py-2.5 text-sm text-dark outline-none transition placeholder:text-gray-400 focus:border-primary dark:border-dark-3 dark:text-white"
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+              className="w-full rounded-lg border border-stroke bg-transparent py-2 pl-9 pr-9 text-sm text-dark outline-none transition placeholder:text-gray-400 focus:border-primary dark:border-dark-3 dark:text-white"
             />
+            {search && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch("");
+                  setPage(1);
+                }}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-gray-400 hover:text-dark dark:hover:text-white"
+                title="Xóa tìm kiếm"
+              >
+                <X className="size-4" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-4 text-sm text-gray-500">
+            <span>
+              Tổng cộng:{" "}
+              <strong className="font-semibold text-dark dark:text-white">
+                {summary?.totalAllGroups ?? total}
+              </strong>{" "}
+              nhóm
+              {summary?.uniqueDishes !== undefined && (
+                <>
+                  {" "}
+                  ·{" "}
+                  <strong className="font-semibold text-dark dark:text-white">
+                    {summary.uniqueDishes}
+                  </strong>{" "}
+                  món tham gia
+                </>
+              )}
+            </span>
+
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-gray-500">Hiển thị:</span>
+              <select
+                value={limit}
+                onChange={(e) => {
+                  setLimit(Number(e.target.value));
+                  setPage(1);
+                }}
+                className="cursor-pointer rounded-lg border border-stroke bg-transparent py-1.5 pl-2.5 pr-7 text-sm text-dark outline-none focus:border-primary dark:border-dark-3 dark:bg-dark-2 dark:text-white"
+              >
+                <option value={5}>5</option>
+                <option value={10}>10</option>
+                <option value={20}>20</option>
+                <option value={50}>50</option>
+              </select>
+            </div>
           </div>
         </div>
 
-        {/* Bảng danh sách */}
-        <div className="overflow-hidden rounded-xl border border-stroke dark:border-dark-3">
+        {/* Bảng dữ liệu */}
+        <div className="overflow-hidden rounded-lg border border-stroke dark:border-dark-3">
           <div className="max-w-full overflow-x-auto">
-            <table className="w-full text-left">
-              <thead className="bg-primary text-white">
+            <table className="w-full min-w-[780px] text-left">
+              <thead className="border-b border-stroke bg-gray-50 text-xs font-semibold uppercase text-gray-600 dark:border-dark-3 dark:bg-dark-2 dark:text-gray-300">
                 <tr>
-                  <th className="py-4 pl-4 pr-3 text-sm font-semibold uppercase tracking-wide">STT</th>
-                  <th className="px-4 py-4 text-sm font-semibold uppercase tracking-wide">Tên các món trong nhóm</th>
-                  <th className="px-4 py-4 text-sm font-semibold uppercase tracking-wide">Lý do gợi ý kết hợp</th>
-                  <th className="px-4 py-4 text-sm font-semibold uppercase tracking-wide">Ngày tạo</th>
-                  <th className="py-4 pl-3 pr-4 text-center text-sm font-semibold uppercase tracking-wide">Thao tác</th>
+                  <th className="w-14 px-4 py-3.5">STT</th>
+                  <th className="px-4 py-3.5">Các món trong nhóm</th>
+                  <th className="w-24 px-4 py-3.5 text-center">Số món</th>
+                  <th className="w-72 px-4 py-3.5">Ghi chú gợi ý</th>
+                  <th className="w-32 px-4 py-3.5">Ngày tạo</th>
+                  <th className="w-28 px-4 py-3.5 text-center">Thao tác</th>
                 </tr>
               </thead>
-              <tbody>
+
+              <tbody className="divide-y divide-stroke dark:divide-dark-3">
                 {loading ? (
                   <tr>
-                    <td colSpan={5} className="px-4 py-12 text-center text-gray-400">
-                      <div className="mx-auto h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
+                    <td colSpan={6} className="px-4 py-14 text-center">
+                      <Loader2 className="mx-auto size-6 animate-spin text-primary" />
                     </td>
                   </tr>
                 ) : pairings.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="px-4 py-12 text-center text-gray-400">
-                      Chưa có nhóm kết hợp món ăn nào
+                    <td
+                      colSpan={6}
+                      className="px-4 py-12 text-center text-sm text-gray-400"
+                    >
+                      {search.trim()
+                        ? "Không tìm thấy nhóm kết hợp nào phù hợp."
+                        : "Chưa có nhóm kết hợp món ăn nào."}
                     </td>
                   </tr>
                 ) : (
-                  pairings.map((pairing, index) => (
-                    <tr key={pairing.pairing_id} className="border-b border-stroke last:border-0 dark:border-dark-3 hover:bg-gray-50/50 dark:hover:bg-dark-2/50">
-                      <td className="py-4 pl-4 pr-3 text-sm text-dark dark:text-white">
-                        {(page - 1) * limit + index + 1}
-                      </td>
-                      <td className="px-4 py-4 text-sm">
-                        <div className="flex flex-wrap gap-2">
-                          {pairing.items?.map(item => (
-                            <span 
-                              key={item.dish_id} 
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-dark-2 text-xs font-medium text-dark dark:text-white border border-stroke dark:border-dark-3"
-                            >
-                              {item.dish?.image && (
-                                <img
-                                  src={getImageUrl(item.dish.image)!}
-                                  alt=""
-                                  className="h-4 w-4 rounded-full object-cover"
-                                  onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
+                  pairings.map((pairing, index) => {
+                    const items = pairing.items || [];
+                    return (
+                      <tr
+                        key={pairing.pairing_id}
+                        className="hover:bg-gray-50/60 dark:hover:bg-dark-2/40"
+                      >
+                        <td className="px-4 py-3.5 align-top tabular-nums text-sm text-gray-500 dark:text-gray-400">
+                          {(page - 1) * limit + index + 1}
+                        </td>
+
+                        <td className="px-4 py-3.5 align-top">
+                          <div
+                            className={
+                              items.length > 2
+                                ? "grid grid-cols-1 gap-2.5 lg:grid-cols-2"
+                                : "space-y-2"
+                            }
+                          >
+                            {items.map((item) => (
+                              <div
+                                key={item.dish_id}
+                                className="flex items-center gap-2.5 min-w-0"
+                              >
+                                <DishThumb
+                                  image={item.dish?.image}
+                                  name={
+                                    item.dish?.dish_name ||
+                                    `Món #${item.dish_id}`
+                                  }
+                                  sizeClass="size-9"
                                 />
-                              )}
-                              <span>{item.dish?.dish_name || `Món #${item.dish_id}`}</span>
-                              {item.dish?.dish_type && (
-                                <span className={`text-[9px] px-1 py-0.5 rounded font-medium ${
-                                  item.dish.dish_type === 'chay' 
-                                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300' 
-                                    : 'bg-orange-100 text-orange-700 dark:bg-orange-900/40 dark:text-orange-300'
-                                }`}>
-                                  {item.dish.dish_type === 'chay' ? 'Chay' : 'Mặn'}
-                                </span>
-                              )}
-                            </span>
-                          ))}
-                        </div>
-                      </td>
-                      <td className="px-4 py-4 text-sm text-dark dark:text-gray-300">
-                        {pairing.reason || <span className="italic text-gray-400">Không có lý do</span>}
-                      </td>
-                      <td className="px-4 py-4 text-sm text-gray-500 dark:text-gray-400">
-                        {new Date(pairing.created_at).toLocaleDateString('vi-VN')}
-                      </td>
-                      <td className="py-4 pl-3 pr-4">
-                        <div className="flex items-center justify-center gap-2">
-                          <button 
-                            onClick={() => openEditModal(pairing)} 
-                            title="Sửa" 
-                            className="rounded p-1.5 text-amber-600 transition hover:bg-amber-50 dark:hover:bg-amber-900/20"
-                          >
-                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="size-4.5"><path d="m5.433 13.917 1.262-3.155A4 4 0 0 1 7.58 9.42l6.92-6.918a2.121 2.121 0 0 1 3 3l-6.92 6.918c-.383.383-.84.685-1.343.886l-3.154 1.262a.5.5 0 0 1-.65-.65Z" /><path d="M3.5 5.75c0-.69.56-1.25 1.25-1.25H10A.75.75 0 0 0 10 3H4.75A2.75 2.75 0 0 0 2 5.75v9.5A2.75 2.75 0 0 0 4.75 18h9.5A2.75 2.75 0 0 0 17 15.25V10a.75.75 0 0 0-1.5 0v5.25c0 .69-.56 1.25-1.25 1.25h-9.5c-.69 0-1.25-.56-1.25-1.25v-9.5Z" /></svg>
-                          </button>
-                          <button 
-                            onClick={() => confirmDelete(pairing.pairing_id)} 
-                            title="Xóa" 
-                            className="rounded p-1.5 text-red-600 transition hover:bg-red-50 dark:hover:bg-red-900/20"
-                          >
-                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="size-4.5"><path fillRule="evenodd" d="M8.75 1A2.75 2.75 0 0 0 6 3.75v.443c-.795.077-1.584.176-2.365.298a.75.75 0 1 0 .23 1.482l.149-.022.841 10.518A2.75 2.75 0 0 0 7.596 19h4.807a2.75 2.75 0 0 0 2.742-2.53l.841-10.52.149.023a.75.75 0 0 0 .23-1.482A41.03 41.03 0 0 0 14 4.193V3.75A2.75 2.75 0 0 0 11.25 1h-2.5ZM10 4c.84 0 1.673.025 2.5.075V3.75c0-.69-.56-1.25-1.25-1.25h-2.5c-.69 0-1.25.56-1.25 1.25v.325C8.327 4.025 9.16 4 10 4ZM8.58 7.72a.75.75 0 0 0-1.5.06l.3 7.5a.75.75 0 1 0 1.5-.06l-.3-7.5Zm4.34.06a.75.75 0 1 0-1.5-.06l-.3 7.5a.75.75 0 1 0 1.5.06l.3-7.5Z" clipRule="evenodd" /></svg>
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+                                <div className="min-w-0">
+                                  <p className="truncate text-sm font-medium text-dark dark:text-white">
+                                    {item.dish?.dish_name ||
+                                      `Món #${item.dish_id}`}
+                                  </p>
+                                  {item.dish?.category?.category_name && (
+                                    <p className="truncate text-xs text-gray-500">
+                                      {item.dish.category.category_name}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </td>
+
+                        <td className="px-4 py-3.5 text-center align-top tabular-nums text-sm text-gray-700 dark:text-gray-300">
+                          {items.length} món
+                        </td>
+
+                        <td className="px-4 py-3.5 align-top text-sm text-gray-700 dark:text-gray-300">
+                          {pairing.reason?.trim() ? (
+                            <p className="leading-relaxed">{pairing.reason}</p>
+                          ) : (
+                            <span className="text-gray-400">—</span>
+                          )}
+                        </td>
+
+                        <td className="whitespace-nowrap px-4 py-3.5 align-top tabular-nums text-sm text-gray-500 dark:text-gray-400">
+                          {new Date(pairing.created_at).toLocaleDateString(
+                            "vi-VN"
+                          )}
+                        </td>
+
+                        <td className="px-4 py-3.5 align-top">
+                          <div className="flex items-center justify-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(pairing)}
+                              title="Chỉnh sửa"
+                              className="cursor-pointer rounded-md p-1.5 text-gray-500 transition hover:bg-gray-100 hover:text-dark dark:text-gray-400 dark:hover:bg-dark-2 dark:hover:text-white"
+                            >
+                              <Pencil className="size-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => confirmDelete(pairing.pairing_id)}
+                              title="Xóa"
+                              className="cursor-pointer rounded-md p-1.5 text-gray-500 transition hover:bg-red-50 hover:text-red-600 dark:text-gray-400 dark:hover:bg-red-950/30 dark:hover:text-red-400"
+                            >
+                              <Trash2 className="size-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -331,138 +501,226 @@ export default function DishPairingPage() {
         </div>
 
         {/* Phân trang */}
-        {totalPages > 1 && (
-          <div className="mt-6 flex flex-col items-center justify-between gap-4 sm:flex-row">
+        {!loading && total > 0 && (
+          <div className="mt-5 flex flex-col items-center justify-between gap-3 sm:flex-row">
             <Pagination
               totalPages={totalPages}
               currentPage={page}
               onPageChange={setPage}
             />
-            <div className="text-sm text-gray-500">Trang {page} / {totalPages}</div>
+            <div className="text-xs text-gray-500">
+              Trang {page} / {totalPages} ({total} kết quả)
+            </div>
           </div>
         )}
       </div>
 
       {/* Modal Thêm / Sửa nhóm kết hợp */}
-      <Modal isOpen={isModalOpen} setIsOpen={setIsModalOpen} className="max-w-4xl p-6">
-        <div>
-          <h2 className="text-xl font-bold mb-4 text-dark dark:text-white uppercase tracking-wide">
-            {editingId ? "Cập nhật nhóm kết hợp" : "Thêm nhóm kết hợp mới"}
-          </h2>
-          
-          <div className="mb-5">
-            <label className="mb-2 block text-sm font-semibold text-dark dark:text-white">
-              LÝ DO GỢI Ý KẾT HỢP (*)
+      <Modal
+        isOpen={isModalOpen}
+        setIsOpen={setIsModalOpen}
+        title={editingId ? "Cập nhật nhóm kết hợp" : "Thêm nhóm kết hợp mới"}
+        className="max-w-3xl"
+      >
+        <div className="space-y-4">
+          {/* Ghi chú gợi ý */}
+          <div>
+            <label className="mb-1.5 block text-sm font-medium text-dark dark:text-white">
+              Ghi chú gợi ý (tùy chọn)
             </label>
             <textarea
-              placeholder="Ví dụ: Thưởng thức pizza nóng giòn cùng salad thanh mát và nước có ga sảng khoái để cân bằng hương vị..."
+              placeholder="Nhập ghi chú mô tả cho nhóm món kết hợp..."
               value={reason}
               onChange={(e) => setReason(e.target.value)}
-              rows={3}
-              className="w-full rounded-xl border border-stroke bg-transparent px-4 py-3 text-sm text-dark outline-none transition placeholder:text-gray-400 focus:border-primary dark:border-dark-3 dark:text-white"
+              rows={2}
+              className="w-full rounded-lg border border-stroke bg-transparent px-3.5 py-2.5 text-sm text-dark outline-none transition placeholder:text-gray-400 focus:border-primary dark:border-dark-3 dark:text-white"
             />
           </div>
 
-          <div className="mb-4">
-            <div className="flex justify-between items-center mb-2">
-              <label className="block text-sm font-semibold text-dark dark:text-white uppercase">
-                CHỌN CÁC MÓN ĂN TRONG NHÓM (*)
-              </label>
-              <span className="text-sm font-semibold text-primary">
-                Đã chọn {selectedDishIds.length} món (Tối thiểu 2 món)
+          {/* Danh sách món đã chọn */}
+          <div>
+            <div className="mb-1.5 flex items-center justify-between">
+              <span className="text-sm font-medium text-dark dark:text-white">
+                Món đã chọn ({selectedDishIds.length})
               </span>
+              {selectedDishIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedDishIds([])}
+                  className="cursor-pointer text-xs text-gray-500 hover:text-red-600"
+                >
+                  Bỏ chọn tất cả
+                </button>
+              )}
             </div>
-            
-            <div className="max-h-96 overflow-y-auto border border-stroke rounded-xl p-4 bg-gray-50/50 dark:border-dark-3 dark:bg-dark-2/50 space-y-5">
-              {Object.keys(dishesByCategory).map(category => (
-                <div key={category} className="space-y-3">
-                  <h3 className="font-bold text-sm text-dark dark:text-white border-b border-stroke dark:border-dark-3 pb-1 uppercase tracking-wide">
-                    {category}
-                  </h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
-                    {dishesByCategory[category].map(dish => {
-                      const isSelected = selectedDishIds.includes(dish.dish_id);
-                      const imgUrl = getImageUrl(dish.image);
-                      return (
-                        <div 
-                          key={dish.dish_id}
-                          onClick={() => toggleDishSelection(dish.dish_id)}
-                          className={`flex items-center p-2.5 rounded-xl cursor-pointer border transition-all ${
-                            isSelected 
-                              ? 'border-primary bg-primary/10 shadow-sm' 
-                              : 'border-stroke bg-white dark:border-dark-3 dark:bg-dark-2 hover:border-gray-300 dark:hover:border-dark-4'
-                          }`}
-                        >
-                          <div className="w-11 h-11 rounded-lg overflow-hidden flex-shrink-0 bg-gray-100 dark:bg-dark-3 mr-3 border border-stroke dark:border-dark-3 flex items-center justify-center">
-                            {imgUrl ? (
-                              <img 
-                                src={imgUrl} 
-                                alt={dish.dish_name}
-                                className="w-full h-full object-cover"
-                                onError={(e) => {
-                                  (e.target as HTMLElement).style.display = 'none';
-                                }}
-                              />
-                            ) : (
-                              <span className="text-[10px] text-gray-400 font-medium">Trống</span>
-                            )}
-                          </div>
-                          <div className="flex-1 min-w-0">
-                            <p className="text-sm font-semibold text-dark dark:text-white truncate">
-                              {dish.dish_name}
-                            </p>
-                            <p className="mt-0.5">
-                              <span className={`inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-medium ${
-                                dish.dish_type === 'chay' 
-                                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-400' 
-                                  : 'bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-400'
-                              }`}>
-                                {dish.dish_type === 'chay' ? 'Món chay' : 'Món mặn'}
-                              </span>
-                            </p>
-                          </div>
-                          <div className="ml-2 flex-shrink-0">
-                            <div className={`w-5 h-5 rounded border flex items-center justify-center transition-colors ${
-                              isSelected ? 'bg-primary border-primary text-white' : 'border-gray-300 dark:border-gray-600'
-                            }`}>
-                              {isSelected && (
-                                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
-                                </svg>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
+
+            {selectedDishes.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-stroke px-3.5 py-2.5 text-xs text-gray-400 dark:border-dark-3">
+                Chọn ít nhất 2 món ăn bên dưới để tạo nhóm kết hợp.
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-2 rounded-lg border border-stroke bg-gray-50/60 p-2.5 dark:border-dark-3 dark:bg-dark-2/40">
+                {selectedDishes.map((d) => (
+                  <div
+                    key={d.dish_id}
+                    className="inline-flex items-center gap-2 rounded-md border border-stroke bg-white px-2.5 py-1 text-xs text-dark dark:border-dark-3 dark:bg-gray-dark dark:text-white"
+                  >
+                    <span className="font-medium">{d.dish_name}</span>
+                    <button
+                      type="button"
+                      onClick={() => toggleDishSelection(d.dish_id)}
+                      className="cursor-pointer text-gray-400 hover:text-red-600"
+                      title="Gỡ món"
+                    >
+                      <X className="size-3.5" />
+                    </button>
                   </div>
-                </div>
-              ))}
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Bộ lọc tìm món trong modal */}
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              <div className="relative sm:col-span-2">
+                <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-gray-400" />
+                <input
+                  type="text"
+                  placeholder="Tìm món ăn..."
+                  value={modalSearch}
+                  onChange={(e) => setModalSearch(e.target.value)}
+                  className="w-full rounded-lg border border-stroke bg-transparent py-2 pl-9 pr-3 text-sm text-dark outline-none focus:border-primary dark:border-dark-3 dark:text-white"
+                />
+              </div>
+
+              <select
+                value={modalCategory}
+                onChange={(e) => setModalCategory(e.target.value)}
+                className="cursor-pointer rounded-lg border border-stroke bg-transparent px-3 py-2 text-sm text-dark outline-none focus:border-primary dark:border-dark-3 dark:bg-dark-2 dark:text-white"
+              >
+                <option value="">Tất cả danh mục</option>
+                {allCategories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Danh sách chọn món */}
+            <div className="max-h-80 space-y-4 overflow-y-auto rounded-lg border border-stroke p-3.5 dark:border-dark-3">
+              {Object.keys(filteredDishesByCategory).length === 0 ? (
+                <p className="py-8 text-center text-sm text-gray-400">
+                  Không tìm thấy món ăn phù hợp.
+                </p>
+              ) : (
+                Object.keys(filteredDishesByCategory).map((category) => (
+                  <div key={category} className="space-y-2">
+                    <h4 className="border-b border-stroke pb-1 text-xs font-semibold uppercase text-gray-500 dark:border-dark-3">
+                      {category} ({filteredDishesByCategory[category].length})
+                    </h4>
+
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {filteredDishesByCategory[category].map((dish) => {
+                        const isSelected = selectedDishIds.includes(
+                          dish.dish_id
+                        );
+                        return (
+                          <button
+                            key={dish.dish_id}
+                            type="button"
+                            onClick={() => toggleDishSelection(dish.dish_id)}
+                            className={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg border p-2 text-left transition ${
+                              isSelected
+                                ? "border-primary bg-primary/5 dark:bg-primary/10"
+                                : "border-stroke bg-white hover:bg-gray-50 dark:border-dark-3 dark:bg-dark-2 dark:hover:bg-dark-3"
+                            }`}
+                          >
+                            <DishThumb
+                              image={dish.image}
+                              name={dish.dish_name}
+                              sizeClass="size-9"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-sm font-medium text-dark dark:text-white">
+                                {dish.dish_name}
+                              </p>
+                              <p className="truncate text-xs text-gray-500">
+                                {dish.category?.category_name}
+                              </p>
+                            </div>
+                            <span
+                              className={`flex size-4.5 shrink-0 items-center justify-center rounded border transition ${
+                                isSelected
+                                  ? "border-primary bg-primary text-white"
+                                  : "border-gray-300 dark:border-gray-600"
+                              }`}
+                            >
+                              {isSelected && <Check className="size-3" />}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
           </div>
 
-          <div className="flex justify-end gap-3 mt-6">
-            <Button label="Hủy" variant="outlineDark" size="default" shape="rounded" onClick={() => setIsModalOpen(false)} />
-            <Button label={editingId ? "Lưu thay đổi" : "Tạo nhóm kết hợp"} variant="primary" size="default" shape="rounded" onClick={handleSave} />
+          <div className="flex justify-end gap-2.5 border-t border-stroke pt-4 dark:border-dark-3">
+            <button
+              type="button"
+              onClick={() => setIsModalOpen(false)}
+              className="cursor-pointer rounded-lg border border-stroke px-4 py-2 text-sm font-medium text-dark transition hover:bg-gray-50 dark:border-dark-3 dark:text-white dark:hover:bg-dark-2"
+            >
+              Hủy
+            </button>
+            <button
+              type="button"
+              disabled={saving || selectedDishIds.length < 2}
+              onClick={handleSave}
+              className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white transition hover:bg-opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {saving && <Loader2 className="size-4 animate-spin" />}
+              {editingId ? "Lưu thay đổi" : "Tạo nhóm kết hợp"}
+            </button>
           </div>
         </div>
       </Modal>
 
       {/* Modal xác nhận xóa */}
-      <Modal isOpen={isDeleteModalOpen} setIsOpen={setIsDeleteModalOpen} className="max-w-[420px] p-6 text-center">
-        <div>
-          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-red-50 text-red-600 dark:bg-red-500/10">
-            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="size-8">
-              <path strokeLinecap="round" strokeLinejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0" />
-            </svg>
-          </div>
-          <h2 className="text-xl font-bold mb-2 text-dark dark:text-white">Xác nhận xóa nhóm kết hợp</h2>
-          <p className="text-sm text-gray-500 dark:text-gray-400 mb-6">
-            Bạn có chắc chắn muốn xóa nhóm gợi ý kết hợp này? Hành động này không thể hoàn tác.
+      <Modal
+        isOpen={isDeleteModalOpen}
+        setIsOpen={setIsDeleteModalOpen}
+        title="Xóa nhóm kết hợp"
+        className="max-w-md"
+      >
+        <div className="space-y-5">
+          <p className="text-sm leading-relaxed text-gray-600 dark:text-gray-300">
+            Bạn có chắc chắn muốn xóa nhóm gợi ý kết hợp này? Nhóm sau khi xóa
+            sẽ ngừng hiển thị ở phần gợi ý món ăn kèm của khách hàng.
           </p>
-          <div className="flex justify-center gap-3">
-            <Button label="Hủy" variant="outlineDark" size="default" shape="rounded" className="flex-1" onClick={() => setIsDeleteModalOpen(false)} />
-            <Button label="Xóa nhóm" variant="danger" size="default" shape="rounded" className="flex-1" onClick={handleDelete} />
+
+          <div className="flex justify-end gap-2.5">
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => setIsDeleteModalOpen(false)}
+              className="cursor-pointer rounded-lg border border-stroke px-4 py-2 text-sm font-medium text-dark transition hover:bg-gray-50 dark:border-dark-3 dark:text-white dark:hover:bg-dark-2"
+            >
+              Hủy
+            </button>
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={handleDelete}
+              className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-red-700 disabled:opacity-60"
+            >
+              {deleting && <Loader2 className="size-4 animate-spin" />}
+              Xóa nhóm
+            </button>
           </div>
         </div>
       </Modal>

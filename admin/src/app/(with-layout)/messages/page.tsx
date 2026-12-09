@@ -291,7 +291,7 @@ export default function MessagesPage() {
   };
 
   return (
-    <div className="flex flex-col h-[calc(100vh-110px)] overflow-hidden">
+    <div className="flex flex-col min-h-[calc(100dvh-110px)] lg:h-[calc(100dvh-110px)] lg:overflow-hidden">
 
       {/* ── BREADCRUMB & HEADER ROW ──────────────────────────────────────────── */}
       <div className="flex items-center justify-between mb-5 select-none shrink-0">
@@ -301,7 +301,7 @@ export default function MessagesPage() {
       </div>
 
       {/* Summary Stats */}
-      <div className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4 shrink-0">
+      <div className="mb-4 grid grid-cols-2 gap-2.5 sm:gap-4 xl:grid-cols-4 shrink-0">
         <div className="rounded-2xl border border-stroke bg-white p-4 shadow-xs dark:border-dark-3 dark:bg-gray-dark">
           <p className="text-xs font-bold uppercase tracking-wider text-gray-500">Tổng hội thoại</p>
           <p className="mt-1.5 text-2xl font-black text-dark dark:text-white">{rooms.length} phòng</p>
@@ -331,7 +331,7 @@ export default function MessagesPage() {
       </div>
 
       {/* Main chat window box container */}
-      <div className="flex flex-1 overflow-hidden rounded-2xl border border-[#e2e8f0] bg-white shadow-sm dark:border-dark-3 dark:bg-gray-dark">
+      <div className="flex flex-1 min-h-[520px] lg:min-h-0 overflow-hidden rounded-2xl border border-[#e2e8f0] bg-white shadow-sm dark:border-dark-3 dark:bg-gray-dark">
 
         {/* ── CỘT TRÁI (DANH SÁCH CUỘC HỘI THOẠI - MATCHING MOCKUP 100%) ───────── */}
         <div className={`${activeRoomId ? "hidden md:flex" : "flex"} w-full md:w-[270px] xl:w-[320px] flex-col border-r border-[#cbd5e1] dark:border-dark-3 shrink-0`}>
@@ -455,7 +455,7 @@ export default function MessagesPage() {
           {activeRoom ? (
             <>
               {/* Header chi tiết hội thoại */}
-              <div className="bg-white border-b border-[#cbd5e1] px-6 py-4 flex items-center justify-between dark:bg-gray-dark dark:border-dark-3 shrink-0 select-none">
+              <div className="bg-white border-b border-[#cbd5e1] px-4 py-3 sm:px-6 sm:py-4 flex flex-wrap items-center justify-between gap-2 dark:bg-gray-dark dark:border-dark-3 shrink-0 select-none">
                 <div className="flex items-center gap-3">
                   <button
                     type="button"

@@ -265,10 +265,10 @@ export function DashboardAnalytics() {
   const handleRefreshData = async () => {
     setRefreshing(true);
     try {
-      await api.post("/api/admin/dish-sales/seed");
+      const res = await api.post("/api/admin/dish-sales/seed", {}, { timeout: 60000 });
       await fetchAnalytics();
       toast.success(
-        "Đã mô phỏng phiếu bán hàng (2023 – 2026) và cập nhật đồng bộ vào bảng tiêu hao"
+        res.data?.message || "Đã đồng bộ dữ liệu bán hàng mới nhất vào bảng thống kê"
       );
     } catch {
       toast.error("Không thể làm mới dữ liệu");
@@ -895,7 +895,7 @@ export function DashboardAnalytics() {
         th{background:#f1f5f9;padding:8px 6px;border:1px solid #cbd5e1}
       </style></head><body>
       <h1>BÁO CÁO PHÂN TÍCH DỮ LIỆU BÁN HÀNG (2023 – 2026)</h1>
-      <p class="sub">Pizza & Pasta Inn • Phạm vi: ${activeScope.title}</p>
+      <p class="sub">Pizza Genie • Phạm vi: ${activeScope.title}</p>
       <table>
         <thead>
           <tr>
@@ -924,7 +924,7 @@ export function DashboardAnalytics() {
         <div className="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
           <div className="flex flex-wrap items-end gap-4">
             {/* Chọn đối tượng / danh mục / món ăn phân tích */}
-            <div>
+            <div className="w-full sm:w-auto">
               <label className="mb-1.5 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 <Layers className="size-3.5 text-indigo-600" />
                 <span>Đối tượng phân tích:</span>
@@ -932,7 +932,7 @@ export function DashboardAnalytics() {
               <select
                 value={selectedScopeKey}
                 onChange={(e) => setSelectedScopeKey(e.target.value)}
-                className="h-10 min-w-[270px] cursor-pointer rounded-xl border border-slate-200 bg-white px-3.5 text-sm font-bold text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15 dark:border-dark-3 dark:bg-dark-2 dark:text-white"
+                className="h-10 w-full max-w-full sm:w-auto sm:min-w-[270px] cursor-pointer rounded-xl border border-slate-200 bg-white px-3.5 text-sm font-bold text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15 dark:border-dark-3 dark:bg-dark-2 dark:text-white"
               >
                 <optgroup label="Tổng hợp Cửa hàng & Danh mục">
                   {(data?.categoryAnalytics || []).map((grp) => (
@@ -1324,8 +1324,8 @@ export function DashboardAnalytics() {
             </div>
 
             {/* Bảng ma trận tỷ trọng danh mục */}
-            <div className="overflow-hidden rounded-xl border border-slate-200/80 dark:border-dark-3">
-              <table className="w-full border-collapse text-left text-xs">
+            <div className="overflow-x-auto rounded-xl border border-slate-200/80 dark:border-dark-3">
+              <table className="w-full min-w-[420px] border-collapse text-left text-xs">
                 <thead>
                   <tr className="border-b border-slate-200/80 bg-slate-50/70 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:border-dark-3 dark:bg-dark-2 dark:text-slate-400">
                     <th className="py-2.5 pl-3.5 pr-2">Danh mục</th>
@@ -1402,7 +1402,7 @@ export function DashboardAnalytics() {
                 Tổng Hợp Lượng Tiêu Hao Theo Năm ({activeScope?.title})
               </span>
             </div>
-            <div className="grid grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               {availableYears.map((yr) => {
                 const yQty = activeScope?.yearlyQtyTotals?.[yr] || 0;
                 const yRev = activeScope?.yearlyRevTotals?.[yr] || 0;

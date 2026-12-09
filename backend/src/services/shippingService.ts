@@ -94,7 +94,7 @@ function matchFallbackCoords(query: string): { lat: number; lon: number; label: 
 }
 
 function formatStoreDisplayName(store: { store_name?: string | null; address?: string | null }): string {
-  const baseName = (store.store_name || 'Pizza & Pasta Inn').trim();
+  const baseName = (store.store_name || 'Pizza Genie').trim();
   const addr = (store.address || '').trim();
   if (!addr) return baseName;
   const shortAddr = addr
@@ -161,7 +161,7 @@ export class ShippingService {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 2500);
         const res = await fetch(url, {
-          headers: { 'User-Agent': 'PizzaPastaInn-ShippingService/1.0' },
+          headers: { 'User-Agent': 'PizzaGenie-ShippingService/1.0' },
           signal: controller.signal,
         });
         clearTimeout(timeoutId);
@@ -256,7 +256,7 @@ export class ShippingService {
       validStores = [
         {
           store_id: stores[0]?.store_id ?? null,
-          store_name: stores[0]?.store_name || 'Pizza & Pasta Inn - Chi nhánh trung tâm',
+          store_name: stores[0]?.store_name || 'Pizza Genie - Chi nhánh trung tâm',
           address: stores[0]?.address || 'Quận 1, TP. Hồ Chí Minh',
           latitude: 10.7769,
           longitude: 106.7009,

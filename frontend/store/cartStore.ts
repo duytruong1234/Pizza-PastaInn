@@ -54,6 +54,7 @@ export type CartItem = {
 
 type CartStore = {
   cart_id: number | null;
+  cart_token: string | null;
   items: CartItem[];
   lastAddedAt: number;
   addToCart: (item: Omit<CartItem, 'id'>) => Promise<void>;
@@ -67,10 +68,20 @@ type CartStore = {
 
 const API_URL = `${API_BASE}/cart`;
 
+function buildCartHeaders(cartToken: string | null, withJson = false): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (withJson) headers['Content-Type'] = 'application/json';
+  const token = useAuthStore.getState().token;
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (cartToken) headers['X-Cart-Token'] = cartToken;
+  return headers;
+}
+
 export const useCartStore = create<CartStore>()(
   persist(
     (set, get) => ({
       cart_id: null,
+      cart_token: null,
       items: [],
       lastAddedAt: 0,
 
@@ -159,16 +170,17 @@ export const useCartStore = create<CartStore>()(
 
           const res = await fetch(`${API_URL}/items`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: buildCartHeaders(get().cart_token, true),
             body: JSON.stringify(body),
           });
 
           if (res.ok) {
             const data = await res.json();
             if (data.success && data.data) {
-              // Cập nhật cart_id và cart_item_id từ DB
+              // Cập nhật cart_id, cart_token và cart_item_id từ DB
               set((state) => ({
                 cart_id: data.data.cart_id,
+                cart_token: data.data.cart_token || state.cart_token,
                 items: state.items.map(i =>
                   i.id === newItem.id
                     ? { ...i, cart_item_id: data.data.cart_item_id }
@@ -185,6 +197,7 @@ export const useCartStore = create<CartStore>()(
       // ── Xóa 1 mục khỏi giỏ hàng ────────────────────────────────────────────
       removeFromCart: async (id) => {
         const item = get().items.find(i => i.id === id);
+        const cartToken = get().cart_token;
         set((state) => ({
           items: state.items.filter((i) => i.id !== id),
         }));
@@ -194,6 +207,7 @@ export const useCartStore = create<CartStore>()(
           try {
             await fetch(`${API_URL}/items/${item.cart_item_id}`, {
               method: 'DELETE',
+              headers: buildCartHeaders(cartToken),
             });
           } catch (error) {
             console.error('Lỗi đồng bộ xóa giỏ hàng với DB', error);
@@ -208,6 +222,7 @@ export const useCartStore = create<CartStore>()(
         }
 
         const item = get().items.find(i => i.id === id);
+        const cartToken = get().cart_token;
         set((state) => ({
           items: state.items.map((i) =>
             i.id === id ? { ...i, quantity } : i
@@ -219,7 +234,7 @@ export const useCartStore = create<CartStore>()(
           try {
             await fetch(`${API_URL}/items/${item.cart_item_id}`, {
               method: 'PUT',
-              headers: { 'Content-Type': 'application/json' },
+              headers: buildCartHeaders(cartToken, true),
               body: JSON.stringify({ quantity }),
             });
           } catch (error) {
@@ -231,12 +246,14 @@ export const useCartStore = create<CartStore>()(
       // ── Xóa toàn bộ giỏ hàng ───────────────────────────────────────────────
       clearCart: async () => {
         const currentCartId = get().cart_id;
-        set({ items: [], cart_id: null });
+        const currentCartToken = get().cart_token;
+        set({ items: [], cart_id: null, cart_token: null });
 
         if (currentCartId) {
           try {
             await fetch(`${API_URL}/${currentCartId}`, {
               method: 'DELETE',
+              headers: buildCartHeaders(currentCartToken),
             });
           } catch (error) {
             console.error('Lỗi đồng bộ xóa giỏ hàng với DB', error);
@@ -257,10 +274,13 @@ export const useCartStore = create<CartStore>()(
       // ── Đồng bộ giỏ hàng từ DB (gọi khi mở trang / đăng nhập) ──────────────
       syncFromDB: async () => {
         try {
-          const user_id = useAuthStore.getState().user?.user_id;
-          if (!user_id) return;
+          const authState = useAuthStore.getState();
+          const user_id = authState.user?.user_id;
+          if (!user_id || !authState.token) return;
 
-          const res = await fetch(`${API_URL}/user/${user_id}`);
+          const res = await fetch(`${API_URL}/user/${user_id}`, {
+            headers: buildCartHeaders(get().cart_token),
+          });
           if (!res.ok) return;
 
           const data = await res.json();
@@ -328,6 +348,7 @@ export const useCartStore = create<CartStore>()(
 
           set({
             cart_id: cart.cart_id,
+            cart_token: cart.cart_token || get().cart_token,
             items: mappedItems
           });
         } catch (error) {
@@ -339,6 +360,7 @@ export const useCartStore = create<CartStore>()(
       name: 'cart-storage', // tên key trong localStorage
       partialize: (state) => ({
         cart_id: state.cart_id,
+        cart_token: state.cart_token,
         items: state.items,
       }),
     }

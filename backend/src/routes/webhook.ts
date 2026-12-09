@@ -12,6 +12,7 @@ const router = Router();
 
 function extractOrderIdFromContent(content: string): number | null {
   const patterns = [
+    /PIZZA[^a-z0-9]*GENIE[^0-9]*(\d+)/i,
     /PIZZA[^a-z0-9]*PASTA[^a-z0-9]*INN[^0-9]*(\d+)/i,
     /PIZZA[^a-z0-9]*INN[^0-9]*(\d+)/i,
     /(?:^|[^a-z0-9])(?:DH|DON\s*HANG|ORDER|ORD|MA\s*DON)[^0-9]*(\d+)/i,
@@ -64,14 +65,14 @@ router.post(['/sepay', '/'], async (req: RequestWithRawBody, res: Response) => {
       });
     }
 
-    // 2. Chống replay attack: kiểm tra timestamp không quá 5 phút
+    // 2. Chống replay attack: kiểm tra timestamp hợp lệ và không quá 5 phút
     const currentTime = Math.floor(Date.now() / 1000);
-    const webhookTime = parseInt(timestamp, 10);
-    if (Math.abs(currentTime - webhookTime) > 300) {
-      console.warn('[SePay Webhook] Cảnh báo: Webhook quá hạn (replay attack?).');
+    const webhookTime = Number(timestamp);
+    if (!Number.isFinite(webhookTime) || Math.abs(currentTime - webhookTime) > 300) {
+      console.warn('[SePay Webhook] Cảnh báo: Webhook timestamp không hợp lệ hoặc đã quá hạn.');
       return res.status(200).json({
         success: false,
-        message: 'Webhook timestamp expired'
+        message: 'Invalid or expired webhook timestamp'
       });
     }
 
@@ -90,15 +91,12 @@ router.post(['/sepay', '/'], async (req: RequestWithRawBody, res: Response) => {
     let isVerified = false;
     try {
       isVerified = sigBuffer.length === compBuffer.length && crypto.timingSafeEqual(sigBuffer, compBuffer);
-    } catch (err) {
+    } catch {
       isVerified = false;
     }
 
     if (!isVerified) {
       console.error('[SePay Webhook] Xác thực chữ ký thất bại. Giao dịch giả mạo!');
-      console.error('[SePay Webhook] Chữ ký nhận được:', receivedSig);
-      console.error('[SePay Webhook] Chữ ký tính toán:', computedSignature);
-      console.error('[SePay Webhook] dataToSign preview:', dataToSign.substring(0, 120));
       return res.status(200).json({
         success: false,
         message: 'Invalid signature verification'
@@ -106,6 +104,16 @@ router.post(['/sepay', '/'], async (req: RequestWithRawBody, res: Response) => {
     }
 
     console.log('[SePay Webhook] Xác thực chữ ký thành công.');
+
+    // Chỉ xử lý giao dịch tiền vào (transferType = 'in') nếu trường này được SePay cung cấp
+    const transferType = req.body.transferType ?? req.body.transfer_type;
+    if (transferType !== undefined && String(transferType).toLowerCase() !== 'in') {
+      console.log(`[SePay Webhook] Bỏ qua giao dịch không phải tiền vào (transferType=${transferType}).`);
+      return res.status(200).json({
+        success: false,
+        message: 'Ignored non-incoming transfer'
+      });
+    }
 
     // 3. Phân tích nội dung thanh toán từ SePay
     const transferAmount = req.body.transferAmount ?? req.body.amount ?? req.body.amountIn;
@@ -122,7 +130,7 @@ router.post(['/sepay', '/'], async (req: RequestWithRawBody, res: Response) => {
     console.log(`[SePay Webhook] Nội dung chuyển khoản nhận được: "${content}" | Số tiền: ${transferAmount} VND`);
 
     // 4. Trích xuất order_id từ nội dung chuyển khoản bằng Regex.
-    // Hỗ trợ các dạng: "Thanh toan PizzaPastaInn DH 22", "PIZZA_INN_22", "PIZZAINN22", "DH22".
+    // Hỗ trợ các dạng: "Thanh toan PizzaGenie DH 22", "PIZZA_GENIE_22", "PIZZAGENIE22", "DH22".
     const orderId = extractOrderIdFromContent(content);
     if (!orderId) {
       console.log(`[SePay Webhook] Không tìm thấy mã đơn hàng trong nội dung: "${content}"`);
@@ -147,6 +155,15 @@ router.post(['/sepay', '/'], async (req: RequestWithRawBody, res: Response) => {
       });
     }
 
+    // Không xử lý thanh toán cho đơn đã bị hủy
+    if (order.order_status === 'cancelled') {
+      console.warn(`[SePay Webhook] Đơn hàng ID ${orderId} đã bị hủy, bỏ qua cập nhật thanh toán.`);
+      return res.status(200).json({
+        success: false,
+        message: `Order ID ${orderId} was cancelled`
+      });
+    }
+
     // Nếu đơn hàng đã được cập nhật thanh toán từ trước
     if (order.payment_status === 'paid') {
       console.log(`[SePay Webhook] Đơn hàng ID ${orderId} đã được đánh dấu thanh toán từ trước.`);
@@ -160,9 +177,10 @@ router.post(['/sepay', '/'], async (req: RequestWithRawBody, res: Response) => {
     const amountTransferred = Number(transferAmount);
     const amountRequired = Number(order.total_order);
 
-    // HỖ TRỢ TEST CHUYỂN KHOẢN THỰC TẾ TRONG MÔI TRƯỜNG DEV (Đổi isDevMode thành false khi chạy thật)
-    const isDevMode = true;
-    if (amountTransferred < amountRequired && !isDevMode) {
+    // Mặc định luôn kiểm tra đủ số tiền. Chỉ bỏ qua khi bật cờ môi trường rõ ràng ngoài production.
+    const skipAmountCheck =
+      process.env.SEPAY_SKIP_AMOUNT_CHECK === 'true' && process.env.NODE_ENV !== 'production';
+    if (!Number.isFinite(amountTransferred) || (amountTransferred < amountRequired && !skipAmountCheck)) {
       console.warn(`[SePay Webhook] Đơn hàng ID ${orderId} chuyển khoản thiếu tiền. Yêu cầu: ${amountRequired} VND, Thực nhận: ${amountTransferred} VND.`);
       return res.status(200).json({
         success: false,
@@ -170,15 +188,28 @@ router.post(['/sepay', '/'], async (req: RequestWithRawBody, res: Response) => {
       });
     }
 
-    // 6. Cập nhật trạng thái đơn hàng sang "paid" và "confirmed" trong cơ sở dữ liệu và lưu vết giao dịch
+    // 6. Cập nhật trạng thái đơn hàng sang "paid" và tự động xác nhận nếu đang ở "pending", kèm giờ hẹn giao/nhận
+    const now = new Date();
+    const shouldAutoConfirm = !order.order_status || order.order_status === 'pending';
+    const isPickupOrder = order.order_type === 'pickup';
+
     await prisma.$transaction(async (tx) => {
-      // Cập nhật đơn hàng
       await tx.order.update({
         where: { order_id: orderId },
         data: {
           payment_status: 'paid',
-          order_status: 'confirmed',
-          confirmed_at: new Date()
+          ...(shouldAutoConfirm
+            ? {
+                order_status: 'confirmed',
+                confirmed_at: order.confirmed_at || now,
+              }
+            : {}),
+          ...(!isPickupOrder && !order.estimated_delivery_time
+            ? { estimated_delivery_time: new Date(now.getTime() + 35 * 60 * 1000) }
+            : {}),
+          ...(isPickupOrder && !order.pickup_time
+            ? { pickup_time: new Date(now.getTime() + 25 * 60 * 1000) }
+            : {}),
         }
       });
 
@@ -186,7 +217,7 @@ router.post(['/sepay', '/'], async (req: RequestWithRawBody, res: Response) => {
       await tx.transaction.create({
         data: {
           gateway: req.body.gateway || 'Unknown',
-          transaction_date: req.body.transactionDate ? new Date(req.body.transactionDate) : new Date(),
+          transaction_date: req.body.transactionDate ? new Date(req.body.transactionDate) : now,
           account_number: req.body.accountNumber || null,
           sub_account: req.body.subAccount || null,
           amount_in: req.body.transferType === 'in' ? Number(req.body.transferAmount || 0) : 0,
@@ -201,7 +232,7 @@ router.post(['/sepay', '/'], async (req: RequestWithRawBody, res: Response) => {
       });
     });
 
-    console.log(`[SePay Webhook] THANH TOÁN THÀNH CÔNG: Đơn hàng ID ${orderId} đã được xác nhận thanh toán và ghi nhận lịch sử giao dịch thành công lúc ${new Date().toISOString()}`);
+    console.log(`[SePay Webhook] THANH TOÁN THÀNH CÔNG: Đơn hàng ID ${orderId} đã được xác nhận thanh toán và ghi nhận lịch sử giao dịch thành công lúc ${now.toISOString()}`);
 
     // Gửi email thông báo thanh toán thành công (bất đồng bộ)
     sendPaymentSuccessEmail(orderId).catch((err) =>

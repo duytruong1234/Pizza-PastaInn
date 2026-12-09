@@ -33,11 +33,9 @@ export type OrderFormData = {
   order_note: string;
   // Payment
   payment_method: PaymentMethod;
-  // Voucher & Loyalty
+  // Voucher
   voucher_code?: string;
   voucher_discount?: number;
-  redeem_points?: number;
-  points_discount?: number;
 };
 
 export type CheckoutStep = 'info' | 'payment' | 'success' | 'failure';
@@ -53,6 +51,7 @@ export type OrderResult = {
   order_type: string;
   store_id?: number | null;
   created_at: string;
+  order_access_token?: string;
 };
 
 type OrderStore = {
@@ -94,8 +93,6 @@ const initialFormData: OrderFormData = {
   payment_method: 'cod',
   voucher_code: '',
   voucher_discount: 0,
-  redeem_points: 0,
-  points_discount: 0,
 };
 
 const API_URL = `${API_BASE}/orders`;
@@ -120,10 +117,11 @@ export const useOrderStore = create<OrderStore>()((set, get) => ({
       if (!formChanged) return;
 
       const emailChanged = data.customer_email !== undefined && data.customer_email !== state.formData.customer_email;
+      const isLoggedIn = !!useAuthStore.getState().user;
       set({
         formData: { ...state.formData, ...data },
         error: null,
-        ...(emailChanged ? { emailVerified: false } : {}),
+        ...(emailChanged ? { emailVerified: isLoggedIn } : {}),
       });
     },
 
@@ -160,17 +158,22 @@ export const useOrderStore = create<OrderStore>()((set, get) => ({
       return false;
     }
     if (cartStore.items.length === 0) {
-      set({ error: 'Gio hang trong' });
+      set({ error: 'Giỏ hàng trống' });
       return false;
     }
-    // Check email verified (bat buoc cho guest)
-    if (formData.customer_email && !get().emailVerified) {
-      set({ error: 'Vui long xac thuc email truoc khi dat hang' });
-      return false;
-    }
-    if (!formData.customer_email) {
-      set({ error: 'Vui long nhap va xac thuc email' });
-      return false;
+
+    const effectiveEmail = (formData.customer_email || authStore.user?.email || '').trim();
+
+    // Chỉ bắt buộc xác thực OTP email cho khách vãng lai chưa đăng nhập
+    if (!authStore.user) {
+      if (!effectiveEmail) {
+        set({ error: 'Vui lòng nhập và xác thực email' });
+        return false;
+      }
+      if (!get().emailVerified) {
+        set({ error: 'Vui lòng xác thực email trước khi đặt hàng' });
+        return false;
+      }
     }
 
     set({ isSubmitting: true, error: null });
@@ -223,7 +226,7 @@ export const useOrderStore = create<OrderStore>()((set, get) => ({
       const shippingFee = formData.order_type === 'delivery' ? (formData.shipping_fee || 0) : 0;
       const discountAmount = Math.min(
         totalPrice + shippingFee,
-        (formData.voucher_discount || 0) + (formData.points_discount || 0)
+        formData.voucher_discount || 0
       );
 
       // Xử lý pickup_time
@@ -248,20 +251,27 @@ export const useOrderStore = create<OrderStore>()((set, get) => ({
         pickup_time,
         customer_name: formData.customer_name,
         customer_phone: formData.customer_phone,
-        customer_email: formData.customer_email,
+        customer_email: effectiveEmail,
         customer_address: formData.customer_address,
         store_id: formData.store_id,
         customer_latitude: formData.customer_lat || null,
         customer_longitude: formData.customer_lon || null,
         shipping_distance_meters: formData.order_type === 'delivery' ? (formData.distance || null) : null,
         voucher_code: formData.voucher_code || null,
-        redeem_points: formData.redeem_points || 0,
         items,
       };
 
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authStore.token) {
+        headers.Authorization = `Bearer ${authStore.token}`;
+      }
+      if (cartStore.cart_token) {
+        headers['X-Cart-Token'] = cartStore.cart_token;
+      }
+
       const res = await fetch(API_URL, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(body),
       });
 
@@ -291,6 +301,7 @@ export const useOrderStore = create<OrderStore>()((set, get) => ({
             order_type: data.data.order_type,
             store_id: data.data.store_id ?? formData.store_id,
             created_at: data.data.created_at,
+            order_access_token: data.data.order_access_token,
           },
           cartBackup: backupItems,
           step: nextStep,
@@ -316,20 +327,27 @@ export const useOrderStore = create<OrderStore>()((set, get) => ({
     if (!orderResult?.order_id) return false;
 
     try {
-      // 1. Gọi API Backend để hủy đơn hàng và khôi phục tồn kho
+      const token = useAuthStore.getState().token;
+      const headers: Record<string, string> = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
+      if (orderResult.order_access_token) headers['X-Order-Token'] = orderResult.order_access_token;
+
+      // 1. Gọi API Backend để hủy đơn hàng
       const res = await fetch(`${API_BASE}/orders/${orderResult.order_id}/cancel`, {
         method: 'POST',
+        headers,
       });
-      
+
       if (res.ok) {
         // 2. Khôi phục lại giỏ hàng local và đặt cart_id về null để sinh giỏ mới trên DB sau đó
         if (cartBackup && cartBackup.length > 0) {
-          useCartStore.setState({ 
+          useCartStore.setState({
             items: cartBackup,
-            cart_id: null 
+            cart_id: null,
+            cart_token: null,
           });
         }
-        
+
         // 3. Reset các thông tin liên quan và quay lại bước nhập thông tin
         set({
           orderResult: null,
@@ -350,9 +368,14 @@ export const useOrderStore = create<OrderStore>()((set, get) => ({
     if (!orderResult?.order_id) return false;
 
     try {
+      const token = useAuthStore.getState().token;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      if (orderResult.order_access_token) headers['X-Order-Token'] = orderResult.order_access_token;
+
       const res = await fetch(`${API_BASE}/orders/${orderResult.order_id}/payment-method`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ payment_method: 'cod' }),
       });
 

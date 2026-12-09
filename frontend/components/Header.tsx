@@ -1,7 +1,7 @@
 import HeaderClient from './HeaderClient';
 
 export default async function Header() {
-  let storeName = 'Pizza&PastaInn';
+  let storeName = 'Pizza Genie';
   try {
     const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api'}/stores`, { next: { revalidate: 60 } });
     if (res.ok) {

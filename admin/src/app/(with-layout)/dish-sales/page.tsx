@@ -169,10 +169,10 @@ export default function DishSalesPage() {
   const handleRefreshData = async () => {
     setRefreshing(true);
     try {
-      await api.post("/api/admin/dish-sales/seed");
+      const res = await api.post("/api/admin/dish-sales/seed", {}, { timeout: 60000 });
       await fetchAnalytics();
       toast.success(
-        "Đã mô phỏng phiếu bán hàng (2023 – 2026) và cập nhật đồng bộ vào bảng tiêu hao"
+        res.data?.message || "Đã đồng bộ dữ liệu bán hàng mới nhất vào bảng thống kê"
       );
     } catch {
       toast.error("Không thể làm mới dữ liệu");
@@ -481,14 +481,14 @@ export default function DishSalesPage() {
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex flex-wrap items-center gap-4">
             {/* Chọn Món ăn phân tích */}
-            <div>
+            <div className="w-full sm:w-auto">
               <label className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-dark-5 dark:text-dark-6">
                 MÓN ĂN PHÂN TÍCH:
               </label>
               <select
                 value={selectedDish?.dish_id || ""}
                 onChange={(e) => setSelectedDishId(Number(e.target.value))}
-                className="min-w-[270px] cursor-pointer rounded-lg border border-stroke bg-white px-3.5 py-2 text-sm font-bold text-dark outline-none transition focus:border-[#4F46E5] dark:border-dark-3 dark:bg-dark-2 dark:text-white"
+                className="w-full max-w-full sm:w-auto sm:min-w-[270px] cursor-pointer rounded-lg border border-stroke bg-white px-3.5 py-2 text-sm font-bold text-dark outline-none transition focus:border-[#4F46E5] dark:border-dark-3 dark:bg-dark-2 dark:text-white"
               >
                 {(analytics?.dishes || []).map((dish) => (
                   <option

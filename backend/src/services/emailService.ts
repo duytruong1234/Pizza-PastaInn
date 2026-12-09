@@ -33,8 +33,8 @@ function getTransporter(): nodemailer.Transporter {
       port: 465,
       secure: true,
       auth: {
-        user: process.env.GMAIL_USER,
-        pass: process.env.GMAIL_APP_PASSWORD,
+        user: (process.env.GMAIL_USER || '').trim(),
+        pass: (process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, ''),
       },
       // Ép buộc kết nối bằng IPv4 do các môi trường host như Render thường không hỗ trợ định tuyến IPv6,
       // dẫn đến lỗi ENETUNREACH khi tự động phân giải và kết nối tới địa chỉ IPv6 của Gmail.
@@ -242,7 +242,7 @@ export async function buildOrderEmailData(orderId: number): Promise<OrderEmailDa
 
   return {
     order_id: order.order_id,
-    store_name: order.store?.store_name || 'Pizza&PastaInn',
+    store_name: order.store?.store_name || 'Pizza Genie',
     store_hotline: order.store?.hotline ? `${order.store.hotline} - 02839240343` : '028 5412 1197 - 028 5412 1196 - 02839240343',
     customer_name: order.customer_name || 'Valued Customer',
     customer_phone: order.customer_phone || '',
@@ -257,10 +257,10 @@ export async function buildOrderEmailData(orderId: number): Promise<OrderEmailDa
     discount_amount: order.discount_amount || 0,
     total_order: order.total_order || 0,
     created_at: order.created_at ? order.created_at.toISOString() : new Date().toISOString(),
-    bank_account: '0944368230',
+    bank_account: '0385180172',
     bank_name: 'MB',
-    bank_holder_name: 'PIZZA&PASTA INN',
-    transfer_content: `Thanh toan PizzaPastaInn DH ${order.order_id}`,
+    bank_holder_name: 'Nguyễn Duy Trường',
+    transfer_content: `Thanh toan PizzaGenie DH ${order.order_id}`,
   };
 }
 
@@ -281,7 +281,7 @@ async function sendEmail(to: string, subject: string, html: string): Promise<boo
 
   try {
     const info = await getTransporter().sendMail({
-      from: `"Pizza&PastaInn" <${process.env.GMAIL_USER}>`,
+      from: `"Pizza Genie" <${process.env.GMAIL_USER}>`,
       to,
       subject,
       html,

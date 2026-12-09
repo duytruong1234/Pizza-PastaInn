@@ -170,7 +170,7 @@ export default function CustomersPage() {
           <p className="mt-2 text-2xl font-black text-emerald-600">
             {(customerStats.registered || customers.filter((c) => c.role !== "GUEST").length).toLocaleString("vi-VN")} tài khoản
           </p>
-          <p className="mt-1 text-xs text-gray-400">Khách hàng có tài khoản tích điểm & ưu đãi</p>
+          <p className="mt-1 text-xs text-gray-400">Khách hàng đã đăng ký tài khoản trên hệ thống</p>
         </div>
         <div className="rounded-2xl border border-stroke bg-white p-5 shadow-xs dark:border-dark-3 dark:bg-gray-dark">
           <p className="text-xs font-bold uppercase tracking-wider text-primary">Khách vãng lai</p>

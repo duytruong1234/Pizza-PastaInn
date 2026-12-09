@@ -583,7 +583,7 @@ export default function HalfHalfModal({
 
         {/* Right Side: Summary */}
         <div
-          className={`w-full md:w-[350px] lg:w-[390px] p-4 sm:p-5 md:p-8 flex flex-col relative shrink-0 ${
+          className={`w-full md:w-[360px] lg:w-[400px] p-4 sm:p-5 md:p-6 flex flex-col relative shrink-0 overflow-hidden ${
             isLight ? 'bg-[#f4efe4]' : 'bg-black/20'
           }`}
         >
@@ -669,49 +669,67 @@ export default function HalfHalfModal({
             )}
           </div>
 
-          {/* Nút thao tác */}
-          <div className={`md:mt-6 md:pt-4 md:border-t flex items-center gap-2.5 sm:gap-3 ${sectionBorderClass}`}>
-            <div
-              className={`flex items-center justify-between rounded-xl overflow-hidden font-bold h-12 w-28 shrink-0 shadow-sm border ${
-                isLight ? 'bg-white text-[#1c1208] border-[#dfd3bf]' : 'bg-white text-black border-transparent'
-              }`}
-            >
-              <button
-                type="button"
-                onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-                className="flex-1 h-full hover:bg-stone-100 transition-colors flex items-center justify-center cursor-pointer"
-                aria-label={isEn ? 'Decrease quantity' : 'Giảm số lượng'}
+          {/* Nút thao tác: Tổng tiền tách riêng gọn phía trên, Số lượng + nút Thêm vào giỏ vừa khít phía dưới */}
+          <div className={`mt-4 pt-3.5 border-t space-y-2.5 shrink-0 ${sectionBorderClass}`}>
+            <div className="flex items-baseline justify-between gap-2">
+              <span
+                className={`text-[11px] font-bold uppercase tracking-wider ${
+                  isLight ? 'text-[#6e6254]' : 'text-white/75'
+                }`}
               >
-                <Minus size={16} strokeWidth={2.5} />
-              </button>
-              <span className="w-8 text-center text-base">{quantity}</span>
-              <button
-                type="button"
-                onClick={() => setQuantity((q) => q + 1)}
-                className="flex-1 h-full hover:bg-stone-100 transition-colors flex items-center justify-center cursor-pointer"
-                aria-label={isEn ? 'Increase quantity' : 'Tăng số lượng'}
+                {isEn ? 'Total' : 'Tổng cộng'}
+              </span>
+              <span
+                className={`text-lg sm:text-xl font-black tracking-tight whitespace-nowrap ${
+                  isLight ? 'text-[#a82e10]' : 'text-[#f5c043]'
+                }`}
               >
-                <Plus size={16} strokeWidth={2.5} />
-              </button>
+                {formatPrice(subtotal)}
+              </span>
             </div>
 
-            <button
-              type="button"
-              onClick={handleAddToCart}
-              className="flex-1 bg-[#f0c14b] hover:bg-[#e2b036] text-black font-extrabold h-12 px-4 rounded-xl transition-all shadow-md flex items-center justify-center gap-2 text-sm sm:text-base cursor-pointer active:scale-[0.99]"
-            >
-              <ShoppingCart size={18} strokeWidth={2.4} />
-              <span>
-                {editCartItem
-                  ? isEn
-                    ? 'Update Cart'
-                    : 'Cập nhật'
-                  : isEn
-                    ? 'Add to Cart'
-                    : 'Thêm vào giỏ'}{' '}
-                • {formatPrice(subtotal)}
-              </span>
-            </button>
+            <div className="flex items-center gap-2.5">
+              <div
+                className={`flex items-center justify-between rounded-xl overflow-hidden font-bold h-11 w-[104px] shrink-0 shadow-sm border ${
+                  isLight ? 'bg-white text-[#1c1208] border-[#dfd3bf]' : 'bg-white text-black border-transparent'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                  className="flex-1 h-full hover:bg-stone-100 transition-colors flex items-center justify-center cursor-pointer"
+                  aria-label={isEn ? 'Decrease quantity' : 'Giảm số lượng'}
+                >
+                  <Minus size={15} strokeWidth={2.5} />
+                </button>
+                <span className="w-7 text-center text-base">{quantity}</span>
+                <button
+                  type="button"
+                  onClick={() => setQuantity((q) => q + 1)}
+                  className="flex-1 h-full hover:bg-stone-100 transition-colors flex items-center justify-center cursor-pointer"
+                  aria-label={isEn ? 'Increase quantity' : 'Tăng số lượng'}
+                >
+                  <Plus size={15} strokeWidth={2.5} />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleAddToCart}
+                className="flex-1 min-w-0 bg-[#f0c14b] hover:bg-[#e2b036] text-black font-extrabold h-11 px-4 rounded-xl transition-all shadow-md flex items-center justify-center gap-2 text-sm sm:text-[15px] cursor-pointer active:scale-[0.99] whitespace-nowrap"
+              >
+                <ShoppingCart size={17} strokeWidth={2.4} className="shrink-0" />
+                <span className="truncate">
+                  {editCartItem
+                    ? isEn
+                      ? 'Update Cart'
+                      : 'Cập nhật giỏ'
+                    : isEn
+                      ? 'Add to Cart'
+                      : 'Thêm vào giỏ'}
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       </div>

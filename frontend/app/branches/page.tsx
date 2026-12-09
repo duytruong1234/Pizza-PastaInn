@@ -54,30 +54,33 @@ export default function BranchesPage() {
 
   return (
     <div
-      className={`min-h-screen font-sans flex flex-col transition-colors duration-300 ${
-        isDark ? 'bg-[#0a0a0a] text-white' : 'bg-[#f8f5f0] text-[#1c1208]'
+      className={`min-h-screen font-sans flex flex-col transition-colors duration-300 bg-transparent ${
+        isDark ? 'text-white' : 'text-[#1c1208]'
       }`}
     >
-      <HeaderClient storeName="Pizza & Pasta Inn" />
+      <HeaderClient storeName="Pizza Genie" />
 
       <main className="max-w-5xl w-full mx-auto px-4 sm:px-6 py-10 sm:py-14 flex-1">
         <div className="text-center mb-10">
           <h1
             className={`text-2xl sm:text-3xl md:text-4xl font-black uppercase tracking-tight ${
-              isDark ? 'text-white' : 'text-[#1c1208]'
+              isDark ? 'text-white' : 'text-[#1c1208] drop-shadow-[0_1px_0_rgba(255,255,255,0.85)]'
             }`}
           >
             Hệ thống chi nhánh
           </h1>
-          <p className={`mt-2 text-sm sm:text-base ${isDark ? 'text-white/60' : 'text-[#6e6254]'}`}>
-            Ghé thăm không gian ấm cúng của Pizza &amp; Pasta Inn tại TP. Hồ Chí Minh
+          <p className={`mt-2 text-sm sm:text-base font-medium ${isDark ? 'text-white/65' : 'text-[#3f3428]'}`}>
+            Ghé thăm không gian ấm cúng của Pizza Genie tại TP. Hồ Chí Minh
           </p>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {stores.map((store, idx) => {
+            const isDistrict7 = /quận 7|district 7|phú mỹ hưng|tân hưng|phạm thái bường/i.test(
+              `${store.store_name} ${store.address}`
+            );
             const openHours =
-              store.opening_hours || (idx === 0 ? '10:00 — 22:00' : '09:00 — 21:00');
+              store.opening_hours || (isDistrict7 ? '09:00 — 21:00' : '10:00 — 22:00');
             const mapQuery = encodeURIComponent(`${store.store_name} ${store.address}`);
 
             return (

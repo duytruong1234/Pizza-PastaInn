@@ -13,7 +13,7 @@ export const translations: Record<Language, Record<string, string>> = {
     'nav.profile': 'Tài khoản của tôi',
     'nav.orders': 'Đơn hàng của tôi',
     'nav.wishlist': 'Món yêu thích',
-    'nav.vouchers': 'Ưu đãi & Điểm thưởng',
+    'nav.vouchers': 'Kho mã giảm giá',
     'nav.logout': 'Đăng xuất',
     'nav.theme_light': 'Chuyển sang chế độ sáng',
     'nav.theme_dark': 'Chuyển sang chế độ tối',
@@ -26,7 +26,7 @@ export const translations: Record<Language, Record<string, string>> = {
     'home.top_rated_title': 'Thực Khách Đánh Giá Cao',
     'home.top_rated_desc': 'Tuyển chọn những món nhận được nhiều lời khen nhất từ khách hàng',
     'home.reorder_title': 'Đặt Lại Món Quen',
-    'home.reorder_desc': 'Thưởng thức lại những hương vị bạn từng chọn tại Pizza & Pasta Inn',
+    'home.reorder_desc': 'Thưởng thức lại những hương vị bạn từng chọn tại Pizza Genie',
     'home.suggest_title': 'Gợi Ý Hợp Khẩu Vị Của Bạn',
     'home.suggest_desc': 'Những món đồng điệu hương vị được chọn lọc từ lịch sử dùng bữa của bạn',
     'home.search_placeholder': 'Tìm pizza, mì Ý, đồ uống...',
@@ -80,7 +80,7 @@ export const translations: Record<Language, Record<string, string>> = {
     'footer.terms': 'Điều khoản dịch vụ',
     'footer.branches': 'Hệ thống chi nhánh',
     'footer.hours': 'Giờ mở cửa',
-    'footer.rights': 'Bản quyền thuộc về Pizza & Pasta Inn.',
+    'footer.rights': 'Bản quyền thuộc về Pizza Genie.',
 
     // QuickDock (Quiz & Chat)
     'dock.quiz_btn': 'Gợi ý chọn món',
@@ -99,7 +99,7 @@ export const translations: Record<Language, Record<string, string>> = {
     'nav.profile': 'My Account',
     'nav.orders': 'My Orders',
     'nav.wishlist': 'Wishlist',
-    'nav.vouchers': 'Rewards & Vouchers',
+    'nav.vouchers': 'Vouchers',
     'nav.logout': 'Sign Out',
     'nav.theme_light': 'Switch to light mode',
     'nav.theme_dark': 'Switch to dark mode',
@@ -166,7 +166,7 @@ export const translations: Record<Language, Record<string, string>> = {
     'footer.terms': 'Terms of Service',
     'footer.branches': 'Our Branches',
     'footer.hours': 'Opening Hours',
-    'footer.rights': 'All rights reserved by Pizza & Pasta Inn.',
+    'footer.rights': 'All rights reserved by Pizza Genie.',
 
     // QuickDock (Quiz & Chat)
     'dock.quiz_btn': 'Dish Finder',

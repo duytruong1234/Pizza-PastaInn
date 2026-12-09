@@ -34,9 +34,9 @@ function formatPolicyLabel(slug: string, rawTitle: string, lang: 'vi' | 'en'): s
 
   if (!rawTitle) return lang === 'en' ? 'Policies & Terms' : 'Chính sách & Điều khoản';
 
-  let cleaned = rawTitle
+  const cleaned = rawTitle
     .replace(/^[IVXLCDM]+\.\s*/i, '')
-    .replace(/(?:\s*[-–—]\s*)?(?:WEBSITE\s+)?PIZZA\s*&\s*PASTA\s*INN$/i, '')
+    .replace(/(?:\s*[-–—]\s*)?(?:WEBSITE\s+)?PIZZA\s*GENIE$/i, '')
     .trim();
 
   if (!cleaned) return rawTitle;
@@ -79,19 +79,19 @@ export default function Footer() {
 
   return (
     <footer
-      className={`relative z-10 w-full mt-16 border-t transition-colors duration-300 ${
+      className={`relative z-10 w-full mt-16 border-t backdrop-blur-md transition-colors duration-300 ${
         isDark
-          ? 'bg-[#0d0b09] text-white border-white/[0.08]'
-          : 'bg-white text-zinc-800 border-zinc-200/90'
+          ? 'bg-[#0d0b09]/92 text-white border-white/[0.08]'
+          : 'bg-white/90 text-zinc-800 border-zinc-200/90'
       }`}
     >
       <div className="max-w-6xl mx-auto px-6 pt-12 pb-8">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-9 lg:gap-8 items-start">
-          {/* Cột 1: Giới thiệu PIZZA & PASTA INN */}
+          {/* Cột 1: Giới thiệu Pizza Genie */}
           <div className="lg:col-span-4 flex flex-col space-y-3.5">
             <h2 className="text-lg font-black tracking-wider font-sans uppercase leading-none">
-              <span className={isDark ? 'text-white' : 'text-zinc-900'}>PIZZA & PASTA </span>
-              <span className={isDark ? 'text-[#f5c043]' : 'text-[#007a3f]'}>INN</span>
+              <span className={isDark ? 'text-white' : 'text-zinc-900'}>PIZZA </span>
+              <span className={isDark ? 'text-[#f5c043]' : 'text-[#007a3f]'}>GENIE</span>
             </h2>
             <p
               className={`text-[13.5px] leading-relaxed pr-2 ${
@@ -99,20 +99,22 @@ export default function Footer() {
               }`}
             >
               {isEn
-                ? 'Visit Pizza & Pasta Inn to enjoy hot oven-baked pizzas, flavorful Italian spaghetti, creamy risotto/gratin, and fresh salads in a cozy setting.'
-                : 'Đến với Pizza & Pasta Inn để thưởng thức những chiếc pizza nướng lò nóng hổi, mì Ý đậm đà và các món ăn chuẩn vị Ý trong không gian ấm cúng, thân thiện.'}
+                ? 'Visit Pizza Genie to enjoy hot oven-baked pizzas, flavorful Italian spaghetti, creamy risotto/gratin, and fresh salads in a cozy setting.'
+                : 'Đến với Pizza Genie để thưởng thức những chiếc pizza nướng lò nóng hổi, mì Ý đậm đà và các món ăn chuẩn vị Ý trong không gian ấm cúng, thân thiện.'}
             </p>
 
             {/* Mạng xã hội */}
             <div className="flex items-center gap-2.5 pt-1">
               {[
-                { label: 'Facebook', icon: <FacebookIcon size={17} />, href: '#' },
-                { label: 'Instagram', icon: <InstagramIcon size={17} />, href: '#' },
-                { label: 'TikTok', icon: <TikTokIcon size={15} />, href: '#' },
+                { label: 'Facebook', icon: <FacebookIcon size={17} />, href: 'https://facebook.com' },
+                { label: 'Instagram', icon: <InstagramIcon size={17} />, href: 'https://instagram.com' },
+                { label: 'TikTok', icon: <TikTokIcon size={15} />, href: 'https://tiktok.com' },
               ].map((social) => (
                 <a
                   key={social.label}
                   href={social.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
                   aria-label={social.label}
                   className={`w-9 h-9 rounded-xl border flex items-center justify-center transition-all duration-200 ${
                     isDark
@@ -294,7 +296,7 @@ export default function Footer() {
           }`}
         >
           <p>
-            © {new Date().getFullYear()} Pizza & Pasta Inn.{' '}
+            © {new Date().getFullYear()} Pizza Genie.{' '}
             {isEn ? 'All rights reserved.' : 'Đã đăng ký bản quyền.'}
           </p>
           <p className="font-medium">

@@ -33,7 +33,7 @@ type UIContextType = {
 };
 
 const CART_PINNED_STORAGE_KEY = 'pizzagenie_cart_pinned';
-const LANG_STORAGE_KEY = 'pizza_inn_lang';
+const LANG_STORAGE_KEY = 'pizza_genie_lang';
 
 const UIContext = createContext<UIContextType | undefined>(undefined);
 
@@ -196,7 +196,7 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
         tc,
       }}
     >
-      <DialogProvider>{children}</DialogProvider>
+      <DialogProvider theme={theme}>{children}</DialogProvider>
     </UIContext.Provider>
   );
 }

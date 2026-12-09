@@ -1,4 +1,3 @@
-import Image from 'next/image';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import CategoryNav from '@/components/CategoryNav';
@@ -8,8 +7,8 @@ import { SearchResultsBanner } from '@/components/PageComponents';
 import PopularDishes from '@/components/PopularDishes';
 import ReorderFavorites from '@/components/ReorderFavorites';
 import TopRatedDishes from '@/components/TopRatedDishes';
-import SmartQuizBanner from '@/components/SmartQuizBanner';
 import HeroBanner from '@/components/HeroBanner';
+import PromoPopupModal from '@/components/PromoPopupModal';
 import { BACKEND_URL } from '@/lib/config';
 
 const FALLBACK_PRODUCT_IMAGE = 'https://images.unsplash.com/photo-1513104890138-7c749659a591?q=80&w=300&auto=format&fit=crop';
@@ -60,16 +59,21 @@ export default async function Home(props: { searchParams: Promise<{ [key: string
   // Truy vấn tìm kiếm
   const searchQuery = typeof searchParams.search === 'string' ? searchParams.search.trim() : '';
 
+  // Chức năng 3: Xem danh sách món ăn chay (truy vấn trực tiếp các món có dishes.dish_type = 'chay')
+  const isVegetarianPage = !searchQuery && searchParams.diet === 'chay';
+
   // Xác định trạng thái xem (Trang Nổi Bật vs Xem danh mục cụ thể)
-  const hasCategoryFilter = Boolean(!searchQuery && searchParams.category);
+  const hasCategoryFilter = Boolean(!searchQuery && !isVegetarianPage && searchParams.category);
   const activeCategoryId = hasCategoryFilter ? Number(searchParams.category) : undefined;
-  const isFeaturedPage = !searchQuery && !hasCategoryFilter;
+  const isFeaturedPage = !searchQuery && !hasCategoryFilter && !isVegetarianPage;
 
   const dishesEndpoint = searchQuery
     ? `${API_BASE}/menu/dishes`
-    : activeCategoryId
-      ? `${API_BASE}/menu/dishes?category_id=${activeCategoryId}`
-      : `${API_BASE}/menu/dishes`;
+    : isVegetarianPage
+      ? `${API_BASE}/menu/dishes?dish_type=chay`
+      : activeCategoryId
+        ? `${API_BASE}/menu/dishes?category_id=${activeCategoryId}`
+        : `${API_BASE}/menu/dishes`;
 
   // Tải song song toàn bộ dữ liệu cần thiết trên Server (loại bỏ waterfall tuần tự)
   const [categoriesRes, dishesRes, combosRes, popularRes, topRatedRes, vouchersRes] = await Promise.all([
@@ -169,6 +173,9 @@ export default async function Home(props: { searchParams: Promise<{ [key: string
 
   // Kiểm tra xem danh mục đang chọn có phải "Combo" không
   const activeCategory = categories.find((c: any) => c.category_id === activeCategoryId);
+  const pizzaCategory = categories.find((c: any) =>
+    String(c.category_name || '').toLowerCase().includes('pizza')
+  );
   const isComboCategory = activeCategory?.category_name?.toLowerCase() === 'combo';
 
   // Lấy danh sách món hoặc combo cho danh mục đang chọn
@@ -277,24 +284,11 @@ export default async function Home(props: { searchParams: Promise<{ [key: string
   products = sortProductsByRealImage(products);
 
   return (
-    <div className="flex flex-col h-screen overflow-hidden menu-page-bg font-sans">
+    <div className="flex flex-col h-screen overflow-hidden bg-transparent font-sans">
       <Header />
 
       {/* Khu vực nội dung chính */}
       <div className="flex flex-1 flex-col lg:flex-row overflow-hidden relative">
-        {/* Hình nền mờ (GPU-composited để cuộn trang mượt 60fps) */}
-        <div className="absolute inset-0 z-0 pointer-events-none select-none overflow-hidden transform-gpu">
-          <Image
-            src="https://images.unsplash.com/photo-1513104890138-7c749659a591?q=65&w=1280&auto=format&fit=crop"
-            alt="Background"
-            fill
-            sizes="100vw"
-            className="object-cover menu-bg-image blur-[2px] scale-[1.02] transform-gpu"
-            priority
-          />
-          <div className="absolute inset-0 menu-backdrop-overlay"></div>
-        </div>
-
         {/* Bên trái: Danh mục + Lưới sản phẩm */}
         <div className="flex-1 flex flex-col min-w-0 z-10 overflow-hidden">
           <CategoryNav categories={categories} activeCategoryId={activeCategoryId} />
@@ -316,7 +310,6 @@ export default async function Home(props: { searchParams: Promise<{ [key: string
                   categories={categories}
                   popularDishes={popularDishes}
                 />
-                <SmartQuizBanner />
                 <ReorderFavorites excludeDishIds={featuredExcludedIds} />
                 <PopularDishes initialDishes={popularDishes} />
                 {showTopRatedSection && <TopRatedDishes initialDishes={topRatedDishes} />}
@@ -329,6 +322,7 @@ export default async function Home(props: { searchParams: Promise<{ [key: string
               categories={categories}
               activeCategory={activeCategory}
               isFeaturedPage={isFeaturedPage}
+              isVegetarianPage={isVegetarianPage}
               searchQuery={searchQuery}
             />
 
@@ -340,6 +334,14 @@ export default async function Home(props: { searchParams: Promise<{ [key: string
         {/* Giỏ hàng (fixed overlay on mobile, column on desktop) */}
         <CartSidebar />
       </div>
+
+      {/* Pop-up quảng cáo Pizza khi vừa vào trang chủ */}
+      {isFeaturedPage && (
+        <PromoPopupModal
+          vouchers={activeVouchers}
+          pizzaCategoryId={pizzaCategory?.category_id ?? null}
+        />
+      )}
     </div>
   );
 }

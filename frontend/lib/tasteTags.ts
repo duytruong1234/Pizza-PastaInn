@@ -4,7 +4,7 @@ export interface TasteBadge {
   className: string;
 }
 
-const SPICY_REGEX = /\b(spicy|chili|chilli|jalapeno|jalapeño|tabasco|arrabbiata|diavola|cay|ớt)\b/i;
+const SPICY_REGEX = /\b(spicy|chili|chilli|jalapeno|jalapeño|tabasco|arrabbiata|diavola|kim\s*chi|kimchi|hot\s+pizza|cay|ớt)\b/i;
 const SEAFOOD_REGEX =
   /\b(seafood|shrimp|prawn|squid|calamari|tuna|salmon|octopus|clam|mussel|crab|anchov|pescatore|frutti di mare|hải sản|tôm|mực|cá ngừ|cá hồi|nghêu)\b/i;
 const EXTRA_CHEESE_REGEX =
@@ -16,7 +16,7 @@ export function analyzeProductTaste(params: {
   dish_type?: string;
 }) {
   const combined = `${params.name || ''} ${params.ingredients || ''}`.toLowerCase();
-  const isVegetarian = params.dish_type === 'chay' || /\b(vegetarian|veggie|chay)\b/i.test(combined);
+  const isVegetarian = params.dish_type === 'chay';
   const isSpicy = SPICY_REGEX.test(combined);
   const isSeafood = SEAFOOD_REGEX.test(combined);
   const isCheesy = EXTRA_CHEESE_REGEX.test(combined);
