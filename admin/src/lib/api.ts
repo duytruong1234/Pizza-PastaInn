@@ -36,10 +36,18 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
-// Interceptor: xử lý lỗi 401 (token hết hạn) → redirect về login
+// Interceptor: tự thử lại 1 lần cho request GET khi mất kết nối thoáng qua + xử lý lỗi 401
 api.interceptors.response.use(
   (response) => response,
-  (error) => {
+  async (error) => {
+    const config = error?.config as (typeof error.config & { _retried?: boolean }) | undefined;
+    const isGet = (config?.method || "").toLowerCase() === "get";
+    if (config && isGet && !error.response && !config._retried) {
+      config._retried = true;
+      await new Promise((r) => setTimeout(r, 500));
+      return api.request(config);
+    }
+
     if (
       error.response?.status === 401 &&
       typeof window !== "undefined" &&

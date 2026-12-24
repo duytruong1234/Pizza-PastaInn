@@ -4,6 +4,7 @@ import { API_BASE } from './config';
 
 const api = axios.create({
   baseURL: API_BASE,
+  timeout: 20000,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -23,10 +24,18 @@ api.interceptors.request.use(
   }
 );
 
-// Interceptor: Xử lý lỗi từ server, đặc biệt là 401 Unauthorized hoặc 403 tài khoản bị khoá
+// Interceptor: Tự thử lại 1 lần cho request GET khi mất tín hiệu mạng thoáng qua + xử lý 401/403
 api.interceptors.response.use(
   (response) => response,
-  (error) => {
+  async (error) => {
+    const config = error?.config as (typeof error.config & { _retried?: boolean }) | undefined;
+    const isGet = (config?.method || '').toLowerCase() === 'get';
+    if (config && isGet && !error.response && !config._retried) {
+      config._retried = true;
+      await new Promise((r) => setTimeout(r, 500));
+      return api.request(config);
+    }
+
     const status = error.response?.status;
     const msg = String(error.response?.data?.message || '').toLowerCase();
     const isAccountLocked = status === 403 && (msg.includes('bị khoá') || msg.includes('bị khóa'));

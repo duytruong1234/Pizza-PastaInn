@@ -163,13 +163,26 @@ app.post(
 
 // ─── Routes ──────────────────────────────────────────────────────────────────
 
-// Health check
-app.get('/api/health', (_req, res) => {
-  res.json({
-    success: true,
-    message: 'Pizza Genie API is running!',
-    timestamp: new Date().toISOString(),
-  });
+// Health check (kiểm tra đồng thời tiến trình Node.js và kết nối PostgreSQL)
+app.get('/api/health', async (_req, res) => {
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    res.json({
+      success: true,
+      db: 'ok',
+      message: 'Pizza Genie API is running!',
+      uptimeSeconds: Math.round(process.uptime()),
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err: any) {
+    logger.error('Health check DB error:', err?.message || err);
+    res.status(503).json({
+      success: false,
+      db: 'error',
+      message: 'Database connection degraded',
+      timestamp: new Date().toISOString(),
+    });
+  }
 });
 
 // Auth routes
@@ -233,19 +246,47 @@ app.use('/', webhookRoutes); // Fallback cho trường hợp cấu hình thiếu
 
 app.use(globalErrorHandler);
 
+// ─── Process Crash Guards (chống sập tiến trình đột ngột khi lỗi mạng/SMTP/async) ───
+process.on('unhandledRejection', (reason) => {
+  logger.error('[Process] Unhandled Promise Rejection (đã chặn crash):', reason);
+});
+
+process.on('uncaughtException', (err) => {
+  logger.error('[Process] Uncaught Exception (đã chặn crash):', err);
+});
+
 // ─── Start Server ────────────────────────────────────────────────────────────
+
+async function runAutoCompleteSafe() {
+  try {
+    await autoCompleteOldOrders();
+  } catch (err) {
+    logger.warn('[Job] autoCompleteOldOrders tạm lỗi, sẽ tự thử lại chu kỳ sau:', err);
+  }
+}
 
 async function startServer() {
   // Kết nối Redis (không bắt buộc — app vẫn chạy nếu Redis down)
   await connectRedis();
 
-  // Khởi chạy job tự động hoàn thành đơn hàng cũ
-  await autoCompleteOldOrders();
-  setInterval(autoCompleteOldOrders, 30 * 60 * 1000);
+  // Khởi chạy job tự động hoàn thành đơn hàng cũ (bọc an toàn, không làm sập server)
+  await runAutoCompleteSafe();
+  setInterval(runAutoCompleteSafe, 30 * 60 * 1000);
 
-  app.listen(PORT, () => {
+  const server = app.listen(PORT, () => {
     logger.info(`Pizza Genie API running at http://localhost:${PORT}`);
     logger.info(`Health check: http://localhost:${PORT}/api/health`);
+  });
+
+  // Giữ kết nối TCP ổn định trên Windows localhost, tránh lỗi reset socket ngẫu nhiên
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+  server.on('error', (err: NodeJS.ErrnoException) => {
+    logger.error('[Server] HTTP server error:', err.message);
+    if (err.code === 'EADDRINUSE') {
+      logger.error(`Port ${PORT} đang được sử dụng bởi tiến trình khác.`);
+      process.exit(1);
+    }
   });
 }
 
