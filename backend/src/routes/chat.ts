@@ -7,6 +7,17 @@ import { AuthRequest, optionalVerifyToken } from '../middleware/auth';
 
 const router = Router();
 
+export function isValidChatImageUrl(url: unknown): url is string {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.length > 255 || /\s/.test(trimmed)) return false;
+  return (
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('/uploads/')
+  );
+}
+
 function getGuestSessionId(req: AuthRequest): string | null {
   const fromHeader = req.headers['x-guest-session-id'];
   if (typeof fromHeader === 'string' && fromHeader.trim()) return fromHeader.trim();
@@ -147,8 +158,8 @@ router.post('/rooms/init', optionalVerifyToken, async (req: AuthRequest, res: Re
  */
 router.get('/rooms/:roomId/messages', optionalVerifyToken, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const roomId = parseInt(String(req.params.roomId));
-    if (isNaN(roomId)) {
+    const roomId = Number(req.params.roomId);
+    if (!Number.isInteger(roomId) || roomId <= 0) {
       sendError(res, 'Mã phòng chat không hợp lệ', 400);
       return;
     }
@@ -190,15 +201,35 @@ router.get('/rooms/:roomId/messages', optionalVerifyToken, async (req: AuthReque
  */
 router.post('/rooms/:roomId/messages', optionalVerifyToken, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const roomId = parseInt(String(req.params.roomId));
-    const { message_text, image_urls } = req.body;
+    const roomId = Number(req.params.roomId);
+    const { message_text, image_urls } = req.body || {};
 
-    if (isNaN(roomId)) {
+    if (!Number.isInteger(roomId) || roomId <= 0) {
       sendError(res, 'Mã phòng chat không hợp lệ', 400);
       return;
     }
 
-    if (!message_text && (!image_urls || image_urls.length === 0)) {
+    const trimmedText = typeof message_text === 'string' ? message_text.trim() : '';
+    const sanitizedImages: string[] = [];
+    if (image_urls !== undefined) {
+      if (!Array.isArray(image_urls)) {
+        sendError(res, 'Danh sách hình ảnh không hợp lệ', 400);
+        return;
+      }
+      if (image_urls.length > 5) {
+        sendError(res, 'Chỉ được gửi tối đa 5 hình ảnh mỗi tin nhắn', 400);
+        return;
+      }
+      for (const url of image_urls) {
+        if (!isValidChatImageUrl(url)) {
+          sendError(res, 'Đường dẫn hình ảnh không hợp lệ', 400);
+          return;
+        }
+        sanitizedImages.push(url.trim());
+      }
+    }
+
+    if (!trimmedText && sanitizedImages.length === 0) {
       sendError(res, 'Nội dung tin nhắn hoặc hình ảnh là bắt buộc', 400);
       return;
     }
@@ -229,14 +260,14 @@ router.post('/rooms/:roomId/messages', optionalVerifyToken, async (req: AuthRequ
           room_id: roomId,
           sender_type: 'customer', // API này dành riêng cho Client gửi tin
           sender_id: verifiedSenderId,
-          message_text: message_text || '',
+          message_text: trimmedText,
           is_read: false,
         },
       });
 
       // Tạo các MessageImage đính kèm nếu có
-      if (image_urls && Array.isArray(image_urls) && image_urls.length > 0) {
-        for (const url of image_urls) {
+      if (sanitizedImages.length > 0) {
+        for (const url of sanitizedImages) {
           await tx.messageImage.create({
             data: {
               message_id: newMsg.message_id,

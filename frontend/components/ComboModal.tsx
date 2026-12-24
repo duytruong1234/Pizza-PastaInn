@@ -555,7 +555,6 @@ export default function ComboModal({
     addToCart({
       type: 'combo',
       combo_id: comboId,
-      dish_id: comboId,
       name: comboName,
       price: (comboDetail?.combo_price ?? comboPrice) + extraItemsPrice + extraToppingsPrice,
       quantity,

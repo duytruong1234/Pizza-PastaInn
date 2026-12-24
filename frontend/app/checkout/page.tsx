@@ -296,8 +296,7 @@ function ScheduleSection() {
   const todayDate = new Date();
 
   for (let i = 0; i < 7; i++) {
-    const d = new Date();
-    d.setDate(todayDate.getDate() + i);
+    const d = new Date(todayDate.getFullYear(), todayDate.getMonth(), todayDate.getDate() + i);
 
     const day = String(d.getDate()).padStart(2, '0');
     const month = String(d.getMonth() + 1).padStart(2, '0');
@@ -633,9 +632,9 @@ function OrderSummary() {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setIsMounted(true);
     fetch(`${API_BASE}/vouchers`)
-      .then((r) => r.json())
+      .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        if (d.success && Array.isArray(d.data)) {
+        if (d?.success && Array.isArray(d.data)) {
           setAvailableVouchers(d.data);
         }
       })
@@ -661,6 +660,60 @@ function OrderSummary() {
   );
   const finalTotal = Math.max(0, displayTotal + activeShippingFee - totalDiscount);
 
+  const lastValidatedVoucherKeyRef = useRef<string>('');
+
+  // Tự động tính lại hoặc gỡ voucher nếu giỏ hàng / phí giao hàng thay đổi (VD: đổi sang Nhận tại quán khi dùng mã FREESHIP)
+  useEffect(() => {
+    const activeCode = (formData.voucher_code || '').trim().toUpperCase();
+    if (!isMounted || !activeCode) {
+      lastValidatedVoucherKeyRef.current = '';
+      return;
+    }
+
+    const validationKey = `${activeCode}|${displayTotal}|${activeShippingFee}`;
+    if (lastValidatedVoucherKeyRef.current === validationKey) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(`${API_BASE}/vouchers/apply`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            code: activeCode,
+            subtotal: displayTotal,
+            shipping_fee: activeShippingFee,
+          }),
+        });
+        const json = await res.json();
+        if (cancelled) return;
+        lastValidatedVoucherKeyRef.current = validationKey;
+        if (res.ok && json.success && json.data) {
+          const nextDiscount = json.data.discount_amount || 0;
+          if (nextDiscount !== (formData.voucher_discount || 0)) {
+            updateFormData({ voucher_code: activeCode, voucher_discount: nextDiscount });
+          }
+        } else {
+          updateFormData({ voucher_code: '', voucher_discount: 0 });
+          setVoucherMessage({
+            type: 'error',
+            text:
+              json.message ||
+              (lang === 'en'
+                ? 'Promo code is no longer eligible for this order'
+                : 'Mã giảm giá không còn đủ điều kiện áp dụng cho đơn hàng này'),
+          });
+        }
+      } catch {
+        // Bỏ qua lỗi mạng tạm thời khi đồng bộ lại voucher
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isMounted, formData.voucher_code, formData.voucher_discount, displayTotal, activeShippingFee, lang, updateFormData]);
+
   const handleApplyVoucher = async (codeToApply?: string) => {
     const code = (codeToApply ?? voucherInput).trim().toUpperCase();
     if (!code) {
@@ -682,6 +735,7 @@ function OrderSummary() {
       });
       const json = await res.json();
       if (res.ok && json.success && json.data) {
+        lastValidatedVoucherKeyRef.current = `${code}|${displayTotal}|${activeShippingFee}`;
         updateFormData({
           voucher_code: code,
           voucher_discount: json.data.discount_amount || 0,
@@ -1759,7 +1813,7 @@ function OrderPaymentModal() {
 
   const displayTotal = totalPrice();
   const shippingFee = formData.order_type === 'delivery' ? (formData.shipping_fee || 0) : 0;
-  const totalOrder = orderResult?.total_order || (displayTotal + shippingFee);
+  const totalOrder = orderResult?.total_order ?? (displayTotal + shippingFee);
 
   // Countdown timer
   useEffect(() => {
@@ -2492,8 +2546,9 @@ export default function CheckoutPage() {
           'Authorization': `Bearer ${token}`
         }
       });
+      if (!res.ok) return;
       const data = await res.json();
-      if (res.ok && data.success) {
+      if (data.success) {
         setAddresses(data.data);
         // Chọn địa chỉ mặc định
         const active = data.data.find((a: any) => a.is_default) || data.data[0];
@@ -2509,7 +2564,7 @@ export default function CheckoutPage() {
         }
       }
     } catch (error) {
-      console.error('Error fetching addresses:', error);
+      console.warn('Error fetching addresses:', error);
     } finally {
       setLoadingAddresses(false);
     }
@@ -2518,14 +2573,14 @@ export default function CheckoutPage() {
   // Fetch active stores on mount
   useEffect(() => {
     fetch(`${API_BASE}/stores`)
-      .then((r) => r.json())
+      .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        if (d.success && d.data) {
+        if (d?.success && d.data) {
           setStores(d.data);
         }
       })
       .catch((err) => {
-        console.error('Error fetching stores for distance calc:', err);
+        console.warn('Error fetching stores for distance calc:', err);
       });
   }, []);
 

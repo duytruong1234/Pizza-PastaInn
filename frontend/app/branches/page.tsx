@@ -41,9 +41,9 @@ export default function BranchesPage() {
 
   useEffect(() => {
     fetch(`${API_BASE}/stores`)
-      .then((res) => res.json())
+      .then((res) => (res.ok ? res.json() : null))
       .then((json) => {
-        if (json.success && Array.isArray(json.data) && json.data.length > 0) {
+        if (json?.success && Array.isArray(json.data) && json.data.length > 0) {
           setStores(json.data);
         }
       })

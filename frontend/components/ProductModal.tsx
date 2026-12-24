@@ -276,7 +276,7 @@ export default function ProductModal({
           setPairingDishes([]);
         }
       } catch (e) {
-        console.error('Error fetching pairing dishes:', e);
+        if (!cancelled) console.warn('Error fetching pairing dishes:', e);
       }
     };
 
@@ -295,7 +295,7 @@ export default function ProductModal({
           setSimilarDishes([]);
         }
       } catch (e) {
-        console.error('Error fetching similar dishes:', e);
+        if (!cancelled) console.warn('Error fetching similar dishes:', e);
       }
     };
 
@@ -414,6 +414,10 @@ export default function ProductModal({
             editCartItem.options?.toppings?.some((et) => et.topping_id === t.topping_id)
           );
           setSelectedToppings(matchedToppings);
+        } else {
+          // Khi đổi kích cỡ bánh, lọc bỏ topping không còn tồn tại trong kích cỡ mới
+          const allowedIds = new Set(sortedToppings.map((t) => t.topping_id));
+          setSelectedToppings((prev) => prev.filter((t) => allowedIds.has(t.topping_id)));
         }
       }
     } catch (error) {

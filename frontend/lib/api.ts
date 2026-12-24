@@ -23,12 +23,16 @@ api.interceptors.request.use(
   }
 );
 
-// Interceptor: Xử lý lỗi từ server, đặc biệt là 401 Unauthorized
+// Interceptor: Xử lý lỗi từ server, đặc biệt là 401 Unauthorized hoặc 403 tài khoản bị khoá
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    // Nếu token hết hạn hoặc không hợp lệ -> tự động đăng xuất
-    if (error.response && error.response.status === 401) {
+    const status = error.response?.status;
+    const msg = String(error.response?.data?.message || '').toLowerCase();
+    const isAccountLocked = status === 403 && (msg.includes('bị khoá') || msg.includes('bị khóa'));
+
+    // Nếu token hết hạn, không hợp lệ hoặc tài khoản vừa bị quản trị viên khóa -> tự động đăng xuất
+    if (status === 401 || isAccountLocked) {
       useAuthStore.getState().clearAuth();
       if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/login')) {
         window.location.href = '/login';

@@ -254,6 +254,4 @@ startServer().catch((err) => {
   process.exit(1);
 });
 
-// Trigger restart after freeing port 4000
 export default app;
-// Trigger restart to load latest configurations (policies added).

@@ -23,21 +23,36 @@ router.get('/geocode', async (req: Request, res: Response) => {
   }
 });
 
+export function parseCoordinatePair(
+  latitude: unknown,
+  longitude: unknown
+): { lat: number; lon: number } | null {
+  const parseOne = (val: unknown): number | null => {
+    if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      if (!trimmed) return null;
+      const n = Number(trimmed);
+      return Number.isFinite(n) ? n : null;
+    }
+    return null;
+  };
+  const lat = parseOne(latitude);
+  const lon = parseOne(longitude);
+  if (lat === null || lon === null) return null;
+  if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+  return { lat, lon };
+}
+
 /**
  * POST /api/shipping/calculate (và alias /api/shipping/quote)
  * Tính chi nhánh gần nhất, khoảng cách (mét/km) và phí giao hàng (<= 4km: 0đ, > 4km: 20.000đ)
  */
 router.post(['/calculate', '/quote'], async (req: Request, res: Response) => {
-  const { latitude, longitude, address } = req.body;
+  const { latitude, longitude, address } = req.body || {};
 
-  const hasCoords =
-    latitude !== undefined &&
-    longitude !== undefined &&
-    latitude !== null &&
-    longitude !== null &&
-    !isNaN(Number(latitude)) &&
-    !isNaN(Number(longitude));
-
+  const parsedCoords = parseCoordinatePair(latitude, longitude);
+  const hasCoords = parsedCoords !== null;
   const hasAddress = typeof address === 'string' && address.trim().length > 0;
 
   if (!hasCoords && !hasAddress) {
@@ -46,8 +61,8 @@ router.post(['/calculate', '/quote'], async (req: Request, res: Response) => {
 
   try {
     const result = await ShippingService.calculateShipping(
-      hasCoords ? Number(latitude) : null,
-      hasCoords ? Number(longitude) : null,
+      parsedCoords ? parsedCoords.lat : null,
+      parsedCoords ? parsedCoords.lon : null,
       hasAddress ? address.trim() : null
     );
     sendSuccess(res, { data: result });

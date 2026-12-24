@@ -587,6 +587,7 @@ export default function CartSidebar() {
               dishIds={Array.from(
                 new Set(
                   displayItems.flatMap((item) => {
+                    if (item.type === 'combo') return [];
                     const ids: number[] = [];
                     if (item.dish_id) ids.push(item.dish_id);
                     if (item.halves && Array.isArray(item.halves)) {

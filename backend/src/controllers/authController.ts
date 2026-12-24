@@ -242,29 +242,49 @@ export async function updateProfile(req: AuthRequest, res: Response): Promise<vo
       return;
     }
 
-    const { username, email, phone, avatar } = req.body;
+    const { username, email, phone, avatar } = req.body || {};
 
-    // Validate email if updated
-    if (email && email !== req.user.email) {
-      const existingUser = await prisma.user.findFirst({
-        where: { 
-          email,
-          NOT: { user_id: req.user.user_id }
-        },
-      });
-
-      if (existingUser) {
-        sendError(res, 'Email đã được đăng ký bởi tài khoản khác', 409);
+    let normalizedEmail: string | undefined = undefined;
+    if (email !== undefined) {
+      const trimmedEmail = String(email).trim().toLowerCase();
+      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+      if (!emailRegex.test(trimmedEmail) || trimmedEmail.length > 100) {
+        sendError(res, 'Định dạng email không hợp lệ', 400);
         return;
       }
+      normalizedEmail = trimmedEmail;
+
+      if (normalizedEmail !== (req.user.email || '').trim().toLowerCase()) {
+        const existingUser = await prisma.user.findFirst({
+          where: {
+            email: { equals: normalizedEmail, mode: 'insensitive' },
+            NOT: { user_id: req.user.user_id },
+          },
+        });
+
+        if (existingUser) {
+          sendError(res, 'Email đã được đăng ký bởi tài khoản khác', 409);
+          return;
+        }
+      }
+    }
+
+    let normalizedPhone: string | null | undefined = undefined;
+    if (phone !== undefined) {
+      const trimmedPhone = phone === null ? '' : String(phone).replace(/\s+/g, '').trim();
+      if (trimmedPhone && !/^[0-9]{10,11}$/.test(trimmedPhone)) {
+        sendError(res, 'Số điện thoại phải có 10-11 chữ số', 400);
+        return;
+      }
+      normalizedPhone = trimmedPhone || null;
     }
 
     const updatedUser = await prisma.user.update({
       where: { user_id: req.user.user_id },
       data: {
-        username: username !== undefined ? username : undefined,
-        email: email !== undefined ? email : undefined,
-        phone: phone !== undefined ? phone : null,
+        username: username !== undefined ? String(username).trim() : undefined,
+        email: normalizedEmail,
+        phone: normalizedPhone,
         avatar: avatar !== undefined ? avatar : undefined,
       },
       select: {
@@ -433,8 +453,10 @@ export async function googleLogin(req: Request, res: Response): Promise<void> {
       return;
     }
 
-    // Gọi API của Google để lấy thông tin user từ accessToken
-    const googleRes = await fetch(`https://www.googleapis.com/oauth2/v3/userinfo?access_token=${accessToken}`);
+    // Gọi API của Google qua Authorization header (không đưa accessToken vào URL query)
+    const googleRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
     if (!googleRes.ok) {
       const errMsg = await googleRes.text();
       logger.error('Google token verification failed:', errMsg);

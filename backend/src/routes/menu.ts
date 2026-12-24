@@ -4,6 +4,12 @@ import { sendSuccess, sendError } from '../utils/response';
 
 const router = Router();
 
+function parsePositiveInt(val: unknown): number | null {
+  if (val === undefined || val === null || val === '') return null;
+  const num = Number(val);
+  return Number.isInteger(num) && num > 0 ? num : null;
+}
+
 // Lấy danh sách danh mục
 router.get('/categories', async (req, res) => {
   try {
@@ -50,9 +56,13 @@ router.get('/toppings', async (req, res) => {
 
     let where: any = {};
 
-    if (size_id) {
+    if (size_id !== undefined && String(size_id).trim() !== '') {
+      const parsedSizeId = parsePositiveInt(size_id);
+      if (!parsedSizeId) {
+        return sendError(res, 'Mã kích cỡ không hợp lệ', 400);
+      }
       where.OR = [
-        { size_id: Number(size_id) },
+        { size_id: parsedSizeId },
         { size_id: null }
       ];
     }
@@ -81,8 +91,16 @@ router.get('/toppings', async (req, res) => {
 router.get('/dishes', async (req, res) => {
   try {
     const { category_id, dish_type, all } = req.query;
+    let parsedCategoryId: number | undefined;
+    if (category_id !== undefined && String(category_id).trim() !== '') {
+      const cid = parsePositiveInt(category_id);
+      if (!cid) {
+        return sendError(res, 'Mã danh mục không hợp lệ', 400);
+      }
+      parsedCategoryId = cid;
+    }
     const where: any = {
-      ...(category_id && { category_id: Number(category_id) }),
+      ...(parsedCategoryId !== undefined && { category_id: parsedCategoryId }),
       ...(typeof dish_type === 'string' &&
         dish_type.trim() && { dish_type: dish_type.trim().toLowerCase() }),
     };
@@ -104,9 +122,12 @@ router.get('/dishes', async (req, res) => {
 // Lấy danh sách giá theo dish_id (dùng cho Half-Half mapping)
 router.get('/dishes/:id/prices', async (req, res) => {
   try {
-    const { id } = req.params;
+    const dishId = parsePositiveInt(req.params.id);
+    if (!dishId) {
+      return sendError(res, 'Mã món ăn không hợp lệ', 400);
+    }
     const prices = await prisma.dishPrice.findMany({
-      where: { dish_id: Number(id) }
+      where: { dish_id: dishId }
     });
     sendSuccess(res, { data: prices });
   } catch (error) {
@@ -130,9 +151,12 @@ router.get('/combos', async (req, res) => {
 // Lấy chi tiết combo
 router.get('/combos/:id', async (req, res) => {
   try {
-    const { id } = req.params;
+    const comboId = parsePositiveInt(req.params.id);
+    if (!comboId) {
+      return sendError(res, 'Mã combo không hợp lệ', 400);
+    }
     const combo = await prisma.combo.findUnique({
-      where: { combo_id: Number(id) },
+      where: { combo_id: comboId },
       include: {
         groups: {
           orderBy: { group_id: 'asc' },

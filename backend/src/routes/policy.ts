@@ -386,12 +386,21 @@ router.put('/:slug', verifyToken, checkRole('admin'), async (req: AuthRequest, r
 
     const chapterId = slugToChapterId[slug as string] || (slug as string);
 
+    const existingChapter = await prisma.policyChapter.findUnique({
+      where: { id: chapterId },
+      select: { id: true },
+    });
+    if (!existingChapter) {
+      sendError(res, 'Không tìm thấy chính sách để cập nhật', 404);
+      return;
+    }
+
     if (format === 'structured') {
       await prisma.$transaction(async (tx) => {
         await tx.policyChapter.update({
           where: { id: chapterId },
           data: {
-            chapter_name: title.trim(),
+            chapter_name: String(title).trim(),
             last_updated: new Date()
           }
         });
@@ -404,14 +413,14 @@ router.put('/:slug', verifyToken, checkRole('admin'), async (req: AuthRequest, r
           await tx.policySection.create({
             data: {
               chapter_id: chapterId,
-              section_number: sec.section_number || '',
-              title_section: sec.title_section || '',
-              display_order: sec.display_order || 0,
+              section_number: String(sec.section_number || ''),
+              title_section: sanitizePolicyHtml(String(sec.title_section || '')),
+              display_order: Number(sec.display_order) || 0,
               sub_items: {
-                create: (sec.sub_items || []).map((sub: any) => ({
-                  item_number: sub.item_number || '',
-                  content: sub.content || '',
-                  display_order: sub.display_order || 0
+                create: (Array.isArray(sec.sub_items) ? sec.sub_items : []).map((sub: any) => ({
+                  item_number: String(sub.item_number || ''),
+                  content: sanitizePolicyHtml(String(sub.content || '')),
+                  display_order: Number(sub.display_order) || 0
                 }))
               }
             }

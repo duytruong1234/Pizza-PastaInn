@@ -72,12 +72,20 @@ function maskEmailForLog(email: string): string {
   return `${head}***@${domain}`;
 }
 
+export type OtpPurpose = 'verify' | 'reset';
+
+function buildOtpKey(email: string, purpose: OtpPurpose = 'verify'): string {
+  const normalizedEmail = email.trim().toLowerCase();
+  return purpose === 'verify' ? normalizedEmail : `${purpose}:${normalizedEmail}`;
+}
+
 /**
  * Tạo và lưu OTP 6 chữ số an toàn cho email.
  * @returns Mã OTP hoặc null nếu vượt quá giới hạn gửi.
  */
-export function createOtp(email: string): string | null {
-  const key = email.trim().toLowerCase();
+export function createOtp(email: string, purpose: OtpPurpose = 'verify'): string | null {
+  const normalizedEmail = email.trim().toLowerCase();
+  const key = buildOtpKey(normalizedEmail, purpose);
 
   if (!checkRateLimit(key)) {
     return null;
@@ -90,15 +98,16 @@ export function createOtp(email: string): string | null {
     failedAttempts: 0,
   });
 
-  console.info(`[OTP] Đã khởi tạo mã xác thực cho ${maskEmailForLog(key)} (hết hạn sau 5 phút)`);
+  console.info(`[OTP:${purpose}] Đã khởi tạo mã xác thực cho ${maskEmailForLog(normalizedEmail)} (hết hạn sau 5 phút)`);
   return otp;
 }
 
 /**
- * Xác thực OTP (chống brute-force tối đa 5 lần thử sai) và đánh dấu email đã xác thực.
+ * Xác thực OTP (chống brute-force tối đa 5 lần thử sai) và đánh dấu email đã xác thực (chỉ cho purpose='verify').
  */
-export function verifyOtp(email: string, otp: string): boolean {
-  const key = email.trim().toLowerCase();
+export function verifyOtp(email: string, otp: string, purpose: OtpPurpose = 'verify'): boolean {
+  const normalizedEmail = email.trim().toLowerCase();
+  const key = buildOtpKey(normalizedEmail, purpose);
   const entry = otpStore.get(key);
 
   if (!entry) {
@@ -125,9 +134,11 @@ export function verifyOtp(email: string, otp: string): boolean {
     return false;
   }
 
-  // OTP đúng — xóa mã OTP để chống tái sử dụng và ghi nhận email đã xác thực trong 15 phút
+  // OTP đúng — xóa mã OTP để chống tái sử dụng; chỉ đánh dấu verifiedEmailStore cho mục đích xác thực đăng ký/checkout
   otpStore.delete(key);
-  verifiedEmailStore.set(key, Date.now() + VERIFIED_EMAIL_TTL);
+  if (purpose === 'verify') {
+    verifiedEmailStore.set(normalizedEmail, Date.now() + VERIFIED_EMAIL_TTL);
+  }
   return true;
 }
 
@@ -145,8 +156,8 @@ export function consumeVerifiedEmail(email: string): boolean {
 /**
  * Kiểm tra email còn mã OTP đang chờ hay không.
  */
-export function hasPendingOtp(email: string): boolean {
-  const key = email.trim().toLowerCase();
+export function hasPendingOtp(email: string, purpose: OtpPurpose = 'verify'): boolean {
+  const key = buildOtpKey(email, purpose);
   const entry = otpStore.get(key);
   if (!entry) return false;
   if (Date.now() > entry.expiresAt) {

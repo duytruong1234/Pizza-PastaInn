@@ -3,6 +3,7 @@ import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { sendError } from '../utils/response';
 import { isTokenBlacklisted } from '../utils/redis';
+import prisma from '../lib/prisma';
 
 // Mở rộng Request để có user info
 export interface AuthRequest extends Request {
@@ -51,6 +52,17 @@ export async function verifyToken(
       role: string;
     };
 
+    if (decoded.role === 'customer') {
+      const dbUser = await prisma.user.findUnique({
+        where: { user_id: decoded.user_id },
+        select: { user_status: true },
+      });
+      if (!dbUser || dbUser.user_status === false) {
+        sendError(res, 'Tài khoản đã bị khoá, vui lòng liên hệ admin', 403);
+        return;
+      }
+    }
+
     req.user = {
       user_id: decoded.user_id,
       email: decoded.email,
@@ -77,7 +89,7 @@ export async function verifyToken(
  */
 export async function optionalVerifyToken(
   req: AuthRequest,
-  _res: Response,
+  res: Response,
   next: NextFunction
 ): Promise<void> {
   try {
@@ -112,6 +124,16 @@ export async function optionalVerifyToken(
     };
 
     if (decoded && typeof decoded.user_id === 'number' && decoded.role) {
+      if (decoded.role === 'customer') {
+        const dbUser = await prisma.user.findUnique({
+          where: { user_id: decoded.user_id },
+          select: { user_status: true },
+        });
+        if (!dbUser || dbUser.user_status === false) {
+          sendError(res, 'Tài khoản đã bị khoá, vui lòng liên hệ admin', 403);
+          return;
+        }
+      }
       req.user = {
         user_id: decoded.user_id,
         email: decoded.email || '',

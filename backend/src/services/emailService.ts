@@ -157,12 +157,14 @@ export async function buildOrderEmailData(orderId: number): Promise<OrderEmailDa
         details += toppingNames.join('\n');
       }
 
+      const qty = Math.max(1, Number(item.quantity) || 1);
+      const lineTotal = Math.max(0, Number(item.order_price) || 0);
       emailItems.push({
         name: comboName,
         details: details || undefined,
-        unit_price: item.order_price || 0,
-        quantity: item.quantity || 1,
-        subtotal: (item.order_price || 0) * (item.quantity || 1),
+        unit_price: Math.round(lineTotal / qty),
+        quantity: qty,
+        subtotal: lineTotal,
       });
     } else {
       // Single dish
@@ -204,12 +206,14 @@ export async function buildOrderEmailData(orderId: number): Promise<OrderEmailDa
         details += toppingLines.join('\n');
       }
 
+      const qty = Math.max(1, Number(item.quantity) || 1);
+      const lineTotal = Math.max(0, Number(item.order_price) || 0);
       emailItems.push({
         name: dishName,
         details: details || undefined,
-        unit_price: item.order_price || 0,
-        quantity: item.quantity || 1,
-        subtotal: (item.order_price || 0) * (item.quantity || 1),
+        unit_price: Math.round(lineTotal / qty),
+        quantity: qty,
+        subtotal: lineTotal,
       });
     }
   }

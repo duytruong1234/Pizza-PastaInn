@@ -190,7 +190,7 @@ export const useCartStore = create<CartStore>()(
             }
           }
         } catch (error) {
-          console.error('Lỗi đồng bộ thêm vào giỏ hàng với DB', error);
+          console.warn('Lỗi đồng bộ thêm vào giỏ hàng với DB', error);
         }
       },
 
@@ -210,7 +210,7 @@ export const useCartStore = create<CartStore>()(
               headers: buildCartHeaders(cartToken),
             });
           } catch (error) {
-            console.error('Lỗi đồng bộ xóa giỏ hàng với DB', error);
+            console.warn('Lỗi đồng bộ xóa giỏ hàng với DB', error);
           }
         }
       },
@@ -238,7 +238,7 @@ export const useCartStore = create<CartStore>()(
               body: JSON.stringify({ quantity }),
             });
           } catch (error) {
-            console.error('Lỗi đồng bộ cập nhật giỏ hàng với DB', error);
+            console.warn('Lỗi đồng bộ cập nhật giỏ hàng với DB', error);
           }
         }
       },
@@ -256,7 +256,7 @@ export const useCartStore = create<CartStore>()(
               headers: buildCartHeaders(currentCartToken),
             });
           } catch (error) {
-            console.error('Lỗi đồng bộ xóa giỏ hàng với DB', error);
+            console.warn('Lỗi đồng bộ xóa giỏ hàng với DB', error);
           }
         }
       },
@@ -289,6 +289,8 @@ export const useCartStore = create<CartStore>()(
           const cart = data.data;
           // Map dữ liệu DB thành CartItem cho frontend
           const mappedItems: CartItem[] = (cart.items || []).map((dbItem: any) => {
+            const safeQty = Math.max(1, Number(dbItem.quantity) || 1);
+
             // Xác định loại sản phẩm
             let type: 'regular' | 'half_half' | 'combo' = 'regular';
             if (dbItem.combo_id) type = 'combo';
@@ -297,15 +299,15 @@ export const useCartStore = create<CartStore>()(
             // Map toppings từ DB
             const toppings = (dbItem.toppings || []).map((t: any) => ({
               topping_id: t.topping_id,
-              name: '',
-              price: 0,
-              quantity: (t.quantity || 1) / (dbItem.quantity || 1)
+              name: t.topping?.topping_name || '',
+              price: Number(t.topping?.price_topping || 0),
+              quantity: Math.max(1, Math.round((t.quantity || 1) / safeQty))
             }));
 
             // Map halves từ DB
             const halves = (dbItem.halves || []).map((h: any) => ({
               dish_id: h.dish_id,
-              name: ''
+              name: h.dish?.dish_name || ''
             }));
 
             // Map combo selections từ DB
@@ -315,27 +317,32 @@ export const useCartStore = create<CartStore>()(
               is_half_half: c.is_half_half || false,
               halves: (c.halves || []).map((h: any) => ({
                 dish_id: h.dish_id,
-                name: ''
+                name: h.dish?.dish_name || ''
               })),
               toppings: (c.toppings || []).map((t: any) => ({
                 topping_id: t.topping_id,
-                quantity: (t.quantity || 1) / (dbItem.quantity || 1)
+                quantity: Math.max(1, Math.round((t.quantity || 1) / safeQty))
               }))
             }));
 
-            // Tên hiển thị — lấy từ cart_item_note hoặc dish_price_id
-            const name = dbItem.cart_item_note || dbItem.dish_price_id || 'Cart Item';
+            // Tên hiển thị — ưu tiên tên combo / món từ DB trước khi fallback sang ghi chú
+            const name =
+              dbItem.combo?.combo_name ||
+              dbItem.dish_price?.dish?.dish_name ||
+              dbItem.cart_item_note ||
+              dbItem.dish_price_id ||
+              'Cart Item';
 
             return {
               id: `db_${dbItem.cart_item_id}`,
               cart_item_id: dbItem.cart_item_id,
               type,
-              dish_id: dbItem.combo_id || undefined,
+              dish_id: dbItem.combo_id ? undefined : (dbItem.dish_price?.dish_id || undefined),
               dish_price_id: dbItem.dish_price_id || undefined,
               combo_id: dbItem.combo_id || undefined,
               name,
-              price: (dbItem.price_cart || 0) / (dbItem.quantity || 1),
-              quantity: dbItem.quantity || 1,
+              price: Math.round((dbItem.price_cart || 0) / safeQty),
+              quantity: safeQty,
               imageUrl: '',
               options: {
                 toppings,
@@ -352,7 +359,7 @@ export const useCartStore = create<CartStore>()(
             items: mappedItems
           });
         } catch (error) {
-          console.error('Lỗi đồng bộ giỏ hàng từ DB', error);
+          console.warn('Lỗi đồng bộ giỏ hàng từ DB', error);
         }
       },
     }),

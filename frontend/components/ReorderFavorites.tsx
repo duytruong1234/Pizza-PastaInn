@@ -167,7 +167,7 @@ export default function ReorderFavorites({
           setDishes(json.data);
         }
       } catch (error) {
-        console.error('Failed to fetch reorder favorites:', error);
+        if (!cancelled) console.warn('Failed to fetch reorder favorites:', error);
       }
     };
 
@@ -180,7 +180,7 @@ export default function ReorderFavorites({
           setSuggestions(json.data);
         }
       } catch (error) {
-        console.error('Failed to fetch history suggestions:', error);
+        if (!cancelled) console.warn('Failed to fetch history suggestions:', error);
       }
     };
 

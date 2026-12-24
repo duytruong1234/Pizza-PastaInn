@@ -12,6 +12,19 @@ import {
 
 const router = Router();
 
+function parseSafeLimit(raw: unknown, fallback: number, max = 50): number {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 1) return fallback;
+  return Math.min(max, Math.floor(num));
+}
+
+function parsePositiveInt(raw: unknown): number | null {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const num = Number(raw);
+  return Number.isInteger(num) && num > 0 ? num : null;
+}
+
 // Lấy danh sách món phổ biến nhất (Thống kê sản lượng đơn hoàn tất)
 // GET /api/recommendations/popular
 router.get('/popular', async (_req, res) => {
@@ -49,9 +62,13 @@ router.get('/together', async (req, res) => {
     const dishIds = dishIdsStr
       .split(',')
       .map((id) => parseInt(id.trim(), 10))
-      .filter((id) => !isNaN(id));
+      .filter((id) => Number.isInteger(id) && id > 0);
 
-    const limit = req.query.limit ? Math.max(1, Number(req.query.limit)) : 4;
+    if (dishIds.length === 0) {
+      return sendSuccess(res, { data: [] });
+    }
+
+    const limit = parseSafeLimit(req.query.limit, 4, 50);
     const data = await BasketAnalysisService.getHybridCartRecommendations(dishIds, limit);
     sendSuccess(res, { data });
   } catch (error: any) {
@@ -78,7 +95,7 @@ router.get('/history-suggestions', verifyToken, async (req: AuthRequest, res) =>
     if (!userId) {
       return sendError(res, 'Vui lòng đăng nhập để xem gợi ý cá nhân hóa', 401);
     }
-    const limit = req.query.limit ? Number(req.query.limit) : 6;
+    const limit = parseSafeLimit(req.query.limit, 6, 50);
     const data = await recommendationService.getHistoryBasedSuggestions(userId, limit);
     sendSuccess(res, { data });
   } catch (error: any) {
@@ -90,11 +107,17 @@ router.get('/history-suggestions', verifyToken, async (req: AuthRequest, res) =>
 // POST /api/recommendations/combo-upsell
 router.post('/combo-upsell', async (req, res) => {
   try {
-    const { dish_ids } = req.body;
+    const { dish_ids } = req.body || {};
     if (!dish_ids || !Array.isArray(dish_ids) || dish_ids.length === 0) {
       return sendError(res, 'Vui lòng cung cấp dish_ids', 400);
     }
-    const data = await recommendationService.suggestCombosForCart(dish_ids);
+    const validIds = dish_ids
+      .map((id: unknown) => parsePositiveInt(id))
+      .filter((id): id is number => id !== null);
+    if (validIds.length === 0) {
+      return sendSuccess(res, { data: [] });
+    }
+    const data = await recommendationService.suggestCombosForCart(validIds);
     sendSuccess(res, { data });
   } catch (error: any) {
     sendError(res, error.message, 500);
@@ -105,11 +128,11 @@ router.post('/combo-upsell', async (req, res) => {
 // GET /api/recommendations/pairings/:dishId
 router.get('/pairings/:dishId', async (req, res) => {
   try {
-    const dishId = Number(req.params.dishId);
+    const dishId = parsePositiveInt(req.params.dishId);
     if (!dishId) {
       return sendError(res, 'dishId không hợp lệ', 400);
     }
-    const limit = req.query.limit ? Math.max(1, Number(req.query.limit)) : 4;
+    const limit = parseSafeLimit(req.query.limit, 4, 50);
     const data = await BasketAnalysisService.getHybridDishPairings(dishId, limit);
     sendSuccess(res, { data });
   } catch (error: any) {
@@ -121,11 +144,11 @@ router.get('/pairings/:dishId', async (req, res) => {
 // GET /api/recommendations/similar/:dishId
 router.get('/similar/:dishId', async (req, res) => {
   try {
-    const dishId = Number(req.params.dishId);
+    const dishId = parsePositiveInt(req.params.dishId);
     if (!dishId) {
       return sendError(res, 'dishId không hợp lệ', 400);
-    }
-    const limit = req.query.limit ? Math.max(1, Number(req.query.limit)) : 4;
+      }
+    const limit = parseSafeLimit(req.query.limit, 4, 50);
     const data = await getSimilarDishesByIngredient(dishId, limit);
     sendSuccess(res, { data });
   } catch (error: any) {

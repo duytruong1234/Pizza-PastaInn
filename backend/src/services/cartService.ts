@@ -457,10 +457,10 @@ export class CartService {
     const item = await prisma.cartItem.findUnique({ where: { cart_item_id } });
     if (!item) return false;
 
-    // Tính đơn giá (unit_price) từ price_cart và quantity cũ
-    const old_quantity = item.quantity || 1;
+    // Tính đơn giá (unit_price) từ price_cart và quantity cũ, làm tròn số nguyên cho cột Int của Prisma
+    const old_quantity = Math.max(1, item.quantity || 1);
     const unit_price = (item.price_cart || 0) / old_quantity;
-    const new_price_cart = unit_price * quantity;
+    const new_price_cart = Math.max(0, Math.round(unit_price * quantity));
 
     await prisma.cartItem.update({
       where: { cart_item_id },
@@ -499,12 +499,12 @@ export class CartService {
     });
 
     for (const t of toppings) {
-       const base_quantity = (t.quantity || 1) / old_quantity;
-       const new_quantity = base_quantity * quantity;
-       await prisma.cartItemTopping.update({
-           where: { item_topping_id: t.item_topping_id },
-           data: { quantity: new_quantity }
-       });
+      const base_quantity = (t.quantity || 1) / old_quantity;
+      const new_quantity = Math.max(1, Math.round(base_quantity * quantity));
+      await prisma.cartItemTopping.update({
+        where: { item_topping_id: t.item_topping_id },
+        data: { quantity: new_quantity }
+      });
     }
 
     return true;

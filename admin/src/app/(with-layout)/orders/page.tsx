@@ -140,6 +140,14 @@ function OrderDetailModal({
   if (!order) return null;
   if (!mounted) return null;
 
+  const escapeHtml = (value: unknown): string =>
+    String(value ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+
   const handlePrintInvoice = (o: Order) => {
     const itemsHtml = (o.items || []).map((item: any) => {
       const isCombo = !!item.combo_id;
@@ -172,19 +180,29 @@ function OrderDetailModal({
         subDetails.push(`Ghi chú món: ${item.order_item_note}`);
       }
 
-      const unitPrice = Number(item.order_price || 0);
-      const qty = Number(item.quantity || 1);
+      const lineTotal = Number(item.order_price || 0);
+      const qty = Math.max(1, Number(item.quantity || 1));
       return `<tr>
         <td style="padding:6px 8px;border-bottom:1px dashed #ddd;text-align:left">
-          <div style="font-weight:700">${name}</div>
-          ${subDetails.map((d) => `<div style="font-size:11px;color:#555;margin-top:2px">- ${d}</div>`).join('')}
+          <div style="font-weight:700">${escapeHtml(name)}</div>
+          ${subDetails.map((d) => `<div style="font-size:11px;color:#555;margin-top:2px">- ${escapeHtml(d)}</div>`).join('')}
         </td>
         <td style="padding:6px 8px;border-bottom:1px dashed #ddd;text-align:center;font-weight:700">x${qty}</td>
-        <td style="padding:6px 8px;border-bottom:1px dashed #ddd;text-align:right;font-weight:700">${(unitPrice * qty).toLocaleString()} đ</td>
+        <td style="padding:6px 8px;border-bottom:1px dashed #ddd;text-align:right;font-weight:700">${lineTotal.toLocaleString()} đ</td>
       </tr>`;
     }).join('');
 
-    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Hóa đơn #${o.order_id}</title>
+    const safeOrderId = escapeHtml(o.order_id);
+    const safeCustomerName = escapeHtml(o.customer_name || 'Khách vãng lai');
+    const safeCustomerPhone = escapeHtml(o.customer_phone || 'N/A');
+    const safeAddress = escapeHtml(o.user_address?.address_line || '');
+    const safeStoreName = escapeHtml(o.store?.store_name || '');
+    const safeOrderType = escapeHtml(ORDER_TYPE_LABELS[o.order_type] || o.order_type);
+    const safePaymentLabel = escapeHtml(PAYMENT_LABELS[o.payment_method] || o.payment_method);
+    const safeCreatedAt = escapeHtml(o.created_at ? dayjs(o.created_at).format('DD/MM/YYYY HH:mm') : 'N/A');
+    const safeOrderNote = escapeHtml(o.order_note || '');
+
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Hóa đơn #${safeOrderId}</title>
     <style>
       *{margin:0;padding:0;box-sizing:border-box}
       body{font-family:'Segoe UI',Tahoma,sans-serif;padding:20px;max-width:380px;margin:0 auto;color:#111}
@@ -204,18 +222,18 @@ function OrderDetailModal({
     </style></head><body>
     <div class="header">
       <h1>PIZZA GENIE</h1>
-      <p>PHIẾU BẾP & HÓA ĐƠN GIAO HÀNG #${o.order_id}</p>
+      <p>PHIẾU BẾP & HÓA ĐƠN GIAO HÀNG #${safeOrderId}</p>
     </div>
     <div class="info">
-      <div><strong>Khách hàng:</strong> ${o.customer_name || 'Khách vãng lai'}</div>
-      <div><strong>SĐT:</strong> ${o.customer_phone || 'N/A'}</div>
-      ${o.user_address?.address_line ? `<div><strong>Địa chỉ giao:</strong> ${o.user_address.address_line}</div>` : ''}
-      ${o.store?.store_name ? `<div><strong>Chi nhánh:</strong> ${o.store.store_name}</div>` : ''}
-      <div><strong>Loại đơn:</strong> ${ORDER_TYPE_LABELS[o.order_type] || o.order_type}</div>
-      <div><strong>Thanh toán:</strong> ${PAYMENT_LABELS[o.payment_method] || o.payment_method} (${o.payment_status === 'paid' ? 'ĐÃ THANH TOÁN' : 'CHƯA THANH TOÁN'})</div>
-      <div><strong>Ngày đặt:</strong> ${o.created_at ? dayjs(o.created_at).format('DD/MM/YYYY HH:mm') : 'N/A'}</div>
+      <div><strong>Khách hàng:</strong> ${safeCustomerName}</div>
+      <div><strong>SĐT:</strong> ${safeCustomerPhone}</div>
+      ${o.user_address?.address_line ? `<div><strong>Địa chỉ giao:</strong> ${safeAddress}</div>` : ''}
+      ${o.store?.store_name ? `<div><strong>Chi nhánh:</strong> ${safeStoreName}</div>` : ''}
+      <div><strong>Loại đơn:</strong> ${safeOrderType}</div>
+      <div><strong>Thanh toán:</strong> ${safePaymentLabel} (${o.payment_status === 'paid' ? 'ĐÃ THANH TOÁN' : 'CHƯA THANH TOÁN'})</div>
+      <div><strong>Ngày đặt:</strong> ${safeCreatedAt}</div>
     </div>
-    ${o.order_note ? `<div class="note-box"><strong>Ghi chú / Gia vị / Dụng cụ:</strong><br/>${o.order_note}</div>` : ''}
+    ${o.order_note ? `<div class="note-box"><strong>Ghi chú / Gia vị / Dụng cụ:</strong><br/>${safeOrderNote}</div>` : ''}
     <table>
       <thead><tr><th>Món ăn / Chi tiết</th><th style="text-align:center">SL</th><th style="text-align:right">Thành tiền</th></tr></thead>
       <tbody>${itemsHtml}</tbody>
@@ -228,7 +246,7 @@ function OrderDetailModal({
     </div>
     <div class="footer">
       <p>Cảm ơn quý khách đã sử dụng dịch vụ!</p>
-      <p>Pizza Genie • Hotline: 1900 6066</p>
+      <p>Pizza Genie • Hotline: 028 3924 0343</p>
     </div>
     <button onclick="window.print()" style="display:block;width:100%;margin-top:16px;padding:10px;background:#5750F1;color:#fff;border:none;border-radius:8px;font-size:14px;font-weight:700;cursor:pointer">In hóa đơn / Phiếu bếp (K80)</button>
     </body></html>`;

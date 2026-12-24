@@ -3,6 +3,31 @@ import { sendSuccess, sendError } from '../utils/response';
 import prisma from '../lib/prisma';
 import { AuthRequest } from '../middleware/auth';
 
+export function parseValidatedItemRatings(
+  rawItems: unknown
+): { valid: true; items: Array<{ dish_name: string; dish_image: string | null; rating_star: number }>; avgRating: number } | { valid: false; message: string } {
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+    return { valid: false, message: 'Please rate at least one dish' };
+  }
+  const normalized: Array<{ dish_name: string; dish_image: string | null; rating_star: number }> = [];
+  for (const item of rawItems) {
+    const dishName = typeof item?.dish_name === 'string' ? item.dish_name.trim() : '';
+    const starNum = Number(item?.rating_star);
+    if (!dishName || !Number.isInteger(starNum) || starNum < 1 || starNum > 5) {
+      return { valid: false, message: 'Each dish rating must have a name and integer rating between 1-5' };
+    }
+    normalized.push({
+      dish_name: dishName.slice(0, 200),
+      dish_image: item?.dish_image ? String(item.dish_image) : null,
+      rating_star: starNum,
+    });
+  }
+  const avgRating = Math.round(
+    normalized.reduce((sum, item) => sum + item.rating_star, 0) / normalized.length
+  );
+  return { valid: true, items: normalized, avgRating };
+}
+
 export class ReviewController {
   /**
    * Tạo đánh giá mới (POST /api/reviews)
@@ -14,24 +39,22 @@ export class ReviewController {
         return sendError(res, 'Vui lòng đăng nhập để gửi đánh giá', 401);
       }
 
-      const { comment, image_url, order_id, item_ratings } = req.body;
+      const { comment, image_url, order_id, item_ratings } = req.body || {};
 
       if (!order_id) {
         return sendError(res, 'Order ID is required to submit a review', 400);
       }
 
-      if (!item_ratings || !Array.isArray(item_ratings) || item_ratings.length === 0) {
-        return sendError(res, 'Please rate at least one dish', 400);
+      const parsedOrderId = Number(order_id);
+      if (!Number.isInteger(parsedOrderId) || parsedOrderId <= 0) {
+        return sendError(res, 'Invalid order ID', 400);
       }
 
-      // Validate each item rating
-      for (const item of item_ratings) {
-        if (!item.dish_name || !item.rating_star || item.rating_star < 1 || item.rating_star > 5) {
-          return sendError(res, 'Each dish rating must have a name and rating between 1-5', 400);
-        }
+      const parsedRatings = parseValidatedItemRatings(item_ratings);
+      if (!parsedRatings.valid) {
+        return sendError(res, parsedRatings.message, 400);
       }
 
-      const parsedOrderId = parseInt(String(order_id));
       const parsedUserId = req.user.user_id;
 
       // Verify order exists, is completed, and belongs to the user
@@ -51,20 +74,6 @@ export class ReviewController {
         return sendError(res, 'This order does not belong to you', 403);
       }
 
-      // Check if order already has a review
-      const existingReview = await prisma.shopReview.findFirst({
-        where: { order_id: parsedOrderId },
-      });
-
-      if (existingReview) {
-        return sendError(res, 'This order has already been reviewed', 400);
-      }
-
-      // Calculate overall rating as average of item ratings
-      const avgRating = Math.round(
-        item_ratings.reduce((sum: number, item: any) => sum + item.rating_star, 0) / item_ratings.length
-      );
-
       // Convert image_url array or string to a single string
       let dbImageUrl = '';
       if (image_url) {
@@ -75,12 +84,19 @@ export class ReviewController {
         }
       }
 
-      // Create review with item ratings in a transaction
+      // Create review with item ratings atomically (prevent duplicate review race)
       const review = await prisma.$transaction(async (tx) => {
+        const existingReview = await tx.shopReview.findFirst({
+          where: { order_id: parsedOrderId },
+        });
+        if (existingReview) {
+          throw Object.assign(new Error('This order has already been reviewed'), { statusCode: 400 });
+        }
+
         const newReview = await tx.shopReview.create({
           data: {
-            rating_star: avgRating,
-            comment: comment || '',
+            rating_star: parsedRatings.avgRating,
+            comment: comment ? String(comment) : '',
             image_url: dbImageUrl || null,
             is_visible: true,
             created_at: new Date(),
@@ -89,13 +105,12 @@ export class ReviewController {
           },
         });
 
-        // Create item ratings
         await tx.reviewItemRating.createMany({
-          data: item_ratings.map((item: any) => ({
+          data: parsedRatings.items.map((item) => ({
             review_id: newReview.review_id,
             dish_name: item.dish_name,
-            dish_image: item.dish_image || null,
-            rating_star: parseInt(String(item.rating_star)),
+            dish_image: item.dish_image,
+            rating_star: item.rating_star,
           })),
         });
 
@@ -106,9 +121,10 @@ export class ReviewController {
         data: review,
         message: 'Review submitted successfully!'
       }, 201);
-    } catch (error) {
-      console.error('Create review error:', error);
-      return sendError(res, 'Error submitting review', 500);
+    } catch (error: any) {
+      const statusCode = typeof error?.statusCode === 'number' ? error.statusCode : 500;
+      if (statusCode >= 500) console.error('Create review error:', error);
+      return sendError(res, error?.message || 'Error submitting review', statusCode);
     }
   }
 
@@ -117,8 +133,8 @@ export class ReviewController {
    */
   static async getPublicReviews(req: Request, res: Response) {
     try {
-      const page = parseInt(req.query.page as string) || 1;
-      const limit = parseInt(req.query.limit as string) || 15;
+      const page = Math.max(1, parseInt(req.query.page as string, 10) || 1);
+      const limit = Math.min(50, Math.max(1, parseInt(req.query.limit as string, 10) || 15));
 
       const [reviews, total] = await Promise.all([
         prisma.shopReview.findMany({
@@ -174,7 +190,7 @@ export class ReviewController {
         return sendError(res, 'Invalid order ID', 400);
       }
 
-      // Fetch order with items
+      // Fetch order with items (including half-half pizzas)
       const order = await prisma.order.findUnique({
         where: { order_id: orderId },
         include: {
@@ -186,6 +202,11 @@ export class ReviewController {
                 },
               },
               combo: { select: { combo_name: true, image_combo: true } },
+              halves: {
+                include: {
+                  dish: { select: { dish_name: true, image: true } },
+                },
+              },
             },
           },
         },
@@ -219,6 +240,17 @@ export class ReviewController {
           return {
             name: item.combo.combo_name || 'Combo',
             image: item.combo.image_combo || null,
+            quantity: item.quantity || 1,
+          };
+        }
+        if (item.is_half_half && item.halves && item.halves.length > 0) {
+          const halfNames = item.halves
+            .map((h) => h.dish?.dish_name)
+            .filter(Boolean)
+            .join(' / ');
+          return {
+            name: halfNames ? `Pizza Half & Half (${halfNames})` : 'Pizza Half & Half',
+            image: item.halves[0]?.dish?.image || item.dish_price?.dish?.image || null,
             quantity: item.quantity || 1,
           };
         }
@@ -298,12 +330,16 @@ export class ReviewController {
         }
       }
 
-      // Calculate new average rating if item_ratings provided
-      let avgRating = undefined;
-      if (item_ratings && Array.isArray(item_ratings) && item_ratings.length > 0) {
-        avgRating = Math.round(
-          item_ratings.reduce((sum: number, item: any) => sum + item.rating_star, 0) / item_ratings.length
-        );
+      // Validate and calculate new average rating if item_ratings provided
+      let avgRating: number | undefined = undefined;
+      let validatedRatings: Array<{ dish_name: string; dish_image: string | null; rating_star: number }> | null = null;
+      if (item_ratings !== undefined) {
+        const parsedRatings = parseValidatedItemRatings(item_ratings);
+        if (!parsedRatings.valid) {
+          return sendError(res, parsedRatings.message, 400);
+        }
+        avgRating = parsedRatings.avgRating;
+        validatedRatings = parsedRatings.items;
       }
 
       const updated = await prisma.$transaction(async (tx) => {
@@ -317,19 +353,17 @@ export class ReviewController {
         });
 
         // If item_ratings provided, replace them
-        if (item_ratings && Array.isArray(item_ratings) && item_ratings.length > 0) {
-          // Delete old ratings
+        if (validatedRatings && validatedRatings.length > 0) {
           await tx.reviewItemRating.deleteMany({
             where: { review_id: reviewId },
           });
 
-          // Create new ratings
           await tx.reviewItemRating.createMany({
-            data: item_ratings.map((item: any) => ({
+            data: validatedRatings.map((item) => ({
               review_id: reviewId,
               dish_name: item.dish_name,
-              dish_image: item.dish_image || null,
-              rating_star: parseInt(String(item.rating_star)),
+              dish_image: item.dish_image,
+              rating_star: item.rating_star,
             })),
           });
         }

@@ -10,7 +10,7 @@ interface RequestWithRawBody extends Request {
 
 const router = Router();
 
-function extractOrderIdFromContent(content: string): number | null {
+export function extractOrderIdFromContent(content: string): number | null {
   const patterns = [
     /PIZZA[^a-z0-9]*GENIE[^0-9]*(\d+)/i,
     /PIZZA[^a-z0-9]*PASTA[^a-z0-9]*INN[^0-9]*(\d+)/i,
@@ -27,6 +27,38 @@ function extractOrderIdFromContent(content: string): number | null {
   }
 
   return null;
+}
+
+export function normalizeSepayPayload(body: Record<string, any> = {}) {
+  const rawTransferType = body.transferType ?? body.transfer_type;
+  const transferType =
+    rawTransferType !== undefined && rawTransferType !== null
+      ? String(rawTransferType).trim().toLowerCase()
+      : 'in';
+  const rawAmount = body.transferAmount ?? body.amount ?? body.amountIn;
+  const amount =
+    rawAmount !== undefined && rawAmount !== null && String(rawAmount).trim() !== ''
+      ? Number(rawAmount)
+      : NaN;
+  const content = String(
+    body.content ?? body.description ?? body.transferContent ?? body.transactionContent ?? ''
+  ).trim();
+  const referenceNumberRaw =
+    body.referenceCode ?? body.referenceNumber ?? body.reference_number ?? null;
+  const referenceNumber =
+    referenceNumberRaw !== null && String(referenceNumberRaw).trim()
+      ? String(referenceNumberRaw).trim()
+      : null;
+
+  return {
+    transferType,
+    isIncoming: transferType === 'in',
+    amount: Number.isFinite(amount) ? amount : NaN,
+    amountIn: transferType === 'in' && Number.isFinite(amount) ? amount : 0,
+    amountOut: transferType === 'out' && Number.isFinite(amount) ? amount : 0,
+    content,
+    referenceNumber,
+  };
 }
 
 /**
@@ -106,9 +138,9 @@ router.post(['/sepay', '/'], async (req: RequestWithRawBody, res: Response) => {
     console.log('[SePay Webhook] Xác thực chữ ký thành công.');
 
     // Chỉ xử lý giao dịch tiền vào (transferType = 'in') nếu trường này được SePay cung cấp
-    const transferType = req.body.transferType ?? req.body.transfer_type;
-    if (transferType !== undefined && String(transferType).toLowerCase() !== 'in') {
-      console.log(`[SePay Webhook] Bỏ qua giao dịch không phải tiền vào (transferType=${transferType}).`);
+    const normalized = normalizeSepayPayload(req.body || {});
+    if (!normalized.isIncoming) {
+      console.log(`[SePay Webhook] Bỏ qua giao dịch không phải tiền vào (transferType=${normalized.transferType}).`);
       return res.status(200).json({
         success: false,
         message: 'Ignored non-incoming transfer'
@@ -116,8 +148,8 @@ router.post(['/sepay', '/'], async (req: RequestWithRawBody, res: Response) => {
     }
 
     // 3. Phân tích nội dung thanh toán từ SePay
-    const transferAmount = req.body.transferAmount ?? req.body.amount ?? req.body.amountIn;
-    const content = String(req.body.content ?? req.body.description ?? req.body.transferContent ?? req.body.transactionContent ?? '').trim();
+    const amountTransferred = normalized.amount;
+    const content = normalized.content;
 
     if (!content) {
       console.warn('[SePay Webhook] Giao dịch không chứa nội dung chuyển khoản.');
@@ -127,7 +159,7 @@ router.post(['/sepay', '/'], async (req: RequestWithRawBody, res: Response) => {
       });
     }
 
-    console.log(`[SePay Webhook] Nội dung chuyển khoản nhận được: "${content}" | Số tiền: ${transferAmount} VND`);
+    console.log(`[SePay Webhook] Nội dung chuyển khoản nhận được: "${content}" | Số tiền: ${amountTransferred} VND`);
 
     // 4. Trích xuất order_id từ nội dung chuyển khoản bằng Regex.
     // Hỗ trợ các dạng: "Thanh toan PizzaGenie DH 22", "PIZZA_GENIE_22", "PIZZAGENIE22", "DH22".
@@ -174,7 +206,6 @@ router.post(['/sepay', '/'], async (req: RequestWithRawBody, res: Response) => {
     }
 
     // Kiểm tra số tiền chuyển khoản thực tế có đủ không
-    const amountTransferred = Number(transferAmount);
     const amountRequired = Number(order.total_order);
 
     // Mặc định luôn kiểm tra đủ số tiền. Chỉ bỏ qua khi bật cờ môi trường rõ ràng ngoài production.
@@ -188,14 +219,30 @@ router.post(['/sepay', '/'], async (req: RequestWithRawBody, res: Response) => {
       });
     }
 
-    // 6. Cập nhật trạng thái đơn hàng sang "paid" và tự động xác nhận nếu đang ở "pending", kèm giờ hẹn giao/nhận
+    // 6. Cập nhật trạng thái đơn hàng nguyên tử (atomic) chống race-condition / duplicate webhook
     const now = new Date();
     const shouldAutoConfirm = !order.order_status || order.order_status === 'pending';
     const isPickupOrder = order.order_type === 'pickup';
+    const txDateRaw = req.body.transactionDate ? new Date(req.body.transactionDate) : now;
+    const transactionDate = Number.isNaN(txDateRaw.getTime()) ? now : txDateRaw;
 
-    await prisma.$transaction(async (tx) => {
-      await tx.order.update({
-        where: { order_id: orderId },
+    const txResult = await prisma.$transaction(async (tx) => {
+      if (normalized.referenceNumber) {
+        const dupTx = await tx.transaction.findFirst({
+          where: { reference_number: normalized.referenceNumber, order_id: orderId },
+          select: { id: true },
+        });
+        if (dupTx) {
+          return { status: 'already_paid' as const };
+        }
+      }
+
+      const updated = await tx.order.updateMany({
+        where: {
+          order_id: orderId,
+          payment_status: { not: 'paid' },
+          OR: [{ order_status: null }, { order_status: { not: 'cancelled' } }],
+        },
         data: {
           payment_status: 'paid',
           ...(shouldAutoConfirm
@@ -210,27 +257,56 @@ router.post(['/sepay', '/'], async (req: RequestWithRawBody, res: Response) => {
           ...(isPickupOrder && !order.pickup_time
             ? { pickup_time: new Date(now.getTime() + 25 * 60 * 1000) }
             : {}),
-        }
+        },
       });
 
-      // Tạo giao dịch trong bảng tb_transactions
+      if (updated.count === 0) {
+        const latest = await tx.order.findUnique({
+          where: { order_id: orderId },
+          select: { payment_status: true, order_status: true },
+        });
+        if (latest?.order_status === 'cancelled') {
+          return { status: 'cancelled' as const };
+        }
+        return { status: 'already_paid' as const };
+      }
+
+      // Tạo giao dịch trong bảng tb_transactions với số liệu đã chuẩn hóa
       await tx.transaction.create({
         data: {
           gateway: req.body.gateway || 'Unknown',
-          transaction_date: req.body.transactionDate ? new Date(req.body.transactionDate) : now,
-          account_number: req.body.accountNumber || null,
-          sub_account: req.body.subAccount || null,
-          amount_in: req.body.transferType === 'in' ? Number(req.body.transferAmount || 0) : 0,
-          amount_out: req.body.transferType === 'out' ? Number(req.body.transferAmount || 0) : 0,
-          accumulated: Number(req.body.accumulated || 0),
+          transaction_date: transactionDate,
+          account_number: req.body.accountNumber || req.body.account_number || null,
+          sub_account: req.body.subAccount || req.body.sub_account || null,
+          amount_in: normalized.amountIn,
+          amount_out: normalized.amountOut,
+          accumulated: Number.isFinite(Number(req.body.accumulated)) ? Number(req.body.accumulated) : 0,
           code: req.body.code || null,
-          transaction_content: req.body.content || null,
-          reference_number: req.body.referenceCode || null,
+          transaction_content: content || null,
+          reference_number: normalized.referenceNumber,
           body: JSON.stringify(req.body),
-          order_id: orderId
-        }
+          order_id: orderId,
+        },
       });
+
+      return { status: 'updated' as const };
     });
+
+    if (txResult.status === 'cancelled') {
+      console.warn(`[SePay Webhook] Đơn hàng ID ${orderId} đã bị hủy trong lúc xử lý, bỏ qua.`);
+      return res.status(200).json({
+        success: false,
+        message: `Order ID ${orderId} was cancelled`,
+      });
+    }
+
+    if (txResult.status === 'already_paid') {
+      console.log(`[SePay Webhook] Đơn hàng ID ${orderId} đã được xử lý thanh toán trước đó (idempotent).`);
+      return res.status(200).json({
+        success: true,
+        message: `Order ID ${orderId} was already paid`,
+      });
+    }
 
     console.log(`[SePay Webhook] THANH TOÁN THÀNH CÔNG: Đơn hàng ID ${orderId} đã được xác nhận thanh toán và ghi nhận lịch sử giao dịch thành công lúc ${now.toISOString()}`);
 

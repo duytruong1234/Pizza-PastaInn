@@ -41,7 +41,7 @@
     "start_date": "2025-01-01",
     "end_date": "2027-12-31",
     "usage_limit": 1000,
-    "used_count": 28,
+    "used_count": 31,
     "is_active": true
   },
   {
@@ -56,7 +56,7 @@
     "start_date": "2025-01-01",
     "end_date": "2027-12-31",
     "usage_limit": 300,
-    "used_count": 45,
+    "used_count": 46,
     "is_active": true
   },
   {
@@ -71,7 +71,7 @@
     "start_date": "2025-01-01",
     "end_date": "2027-12-31",
     "usage_limit": 200,
-    "used_count": 18,
+    "used_count": 19,
     "is_active": true
   }
 ]

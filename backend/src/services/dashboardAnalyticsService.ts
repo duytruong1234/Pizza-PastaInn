@@ -99,11 +99,12 @@ function vietnamMidnight(year: number, month: number, day: number): Date {
   return new Date(Date.UTC(year, month, day) - VIETNAM_UTC_OFFSET_MS);
 }
 
-function buildBuckets(
+export function buildBuckets(
   range: DashboardAnalyticsRange,
   now: Date
 ): {
   start: Date;
+  end: Date;
   granularity: BucketGranularity;
   buckets: TrendBucket[];
 } {
@@ -120,6 +121,10 @@ function buildBuckets(
       targetDay.getUTCMonth(),
       targetDay.getUTCDate()
     );
+    const end =
+      range === 'yesterday'
+        ? new Date(vietnamMidnight(nowParts.year, nowParts.month, nowParts.day).getTime() - 1)
+        : now;
     const bucketCount = range === 'yesterday' ? 24 : nowParts.hour + 1;
 
     const buckets = Array.from({ length: bucketCount }, (_, index) => ({
@@ -131,7 +136,7 @@ function buildBuckets(
       unpaid: 0,
     }));
 
-    return { start, granularity: 'hour', buckets };
+    return { start, end, granularity: 'hour', buckets };
   }
 
   // Monthly ranges: 3m, 6m, 12m
@@ -164,7 +169,7 @@ function buildBuckets(
       };
     });
 
-    return { start, granularity: 'month', buckets };
+    return { start, end: now, granularity: 'month', buckets };
   }
   // Daily ranges: 7d, 30d
   const bucketCount = range === '7d' ? 7 : 30;
@@ -197,7 +202,7 @@ function buildBuckets(
     };
   });
 
-  return { start, granularity: 'day', buckets };
+  return { start, end: now, granularity: 'day', buckets };
 }
 
 function getBucketKey(date: Date, granularity: BucketGranularity): string {
@@ -240,13 +245,13 @@ export class DashboardAnalyticsService {
     range: DashboardAnalyticsRange,
     now = new Date()
   ): Promise<DashboardAnalytics> {
-    const { start, granularity, buckets } = buildBuckets(range, now);
+    const { start, end, granularity, buckets } = buildBuckets(range, now);
 
     const orders = await prisma.order.findMany({
       where: {
         created_at: {
           gte: start,
-          lte: now,
+          lte: end,
         },
       },
       select: {
@@ -401,7 +406,7 @@ export class DashboardAnalyticsService {
       range,
       period: {
         start: start.toISOString(),
-        end: now.toISOString(),
+        end: end.toISOString(),
       },
       summary: {
         revenue,

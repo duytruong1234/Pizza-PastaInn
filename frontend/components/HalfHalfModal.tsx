@@ -246,6 +246,16 @@ export default function HalfHalfModal({
     return toppings.filter((t) => !t.size_id || t.size_id === selectedSizeId);
   }, [toppings, selectedSizeId]);
 
+  // Loại bỏ các topping không thuộc kích cỡ mới khi đổi size để tránh tính tiền ẩn
+  useEffect(() => {
+    if (toppings.length === 0) return;
+    const allowedIds = new Set(filteredToppings.map((t) => t.topping_id));
+    setSelectedToppingIds((prev) => {
+      const next = prev.filter((id) => allowedIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [filteredToppings, toppings.length]);
+
   const getDishPrice = (dishId: number | null) => {
     if (!dishId || !selectedSizeId || !selectedCrustId) return 0;
     const dish = pizzas.find((p) => p.dish_id === dishId);
@@ -259,10 +269,10 @@ export default function HalfHalfModal({
   const firstHalfPrice = getDishPrice(firstHalfId);
   const secondHalfPrice = getDishPrice(secondHalfId);
 
-  const basePrice = (firstHalfPrice + secondHalfPrice) / 2;
+  const basePrice = Math.round((firstHalfPrice + secondHalfPrice) / 2);
 
   const toppingsPrice = selectedToppingIds.reduce((total, id) => {
-    const t = toppings.find((x) => x.topping_id === id);
+    const t = filteredToppings.find((x) => x.topping_id === id);
     return total + (t ? t.price_topping : 0);
   }, 0);
 
@@ -277,9 +287,10 @@ export default function HalfHalfModal({
   const handleAddToCart = async () => {
     const dish1 = pizzas.find((p) => p.dish_id === firstHalfId);
     const dish2 = pizzas.find((p) => p.dish_id === secondHalfId);
+    if (!dish1 || !dish2 || !selectedSizeId || !selectedCrustId) return;
     const sizeObj = sizes.find((s) => s.size_id === selectedSizeId);
     const crustObj = crusts.find((c) => c.crust_id === selectedCrustId);
-    const selectedToppingsObjs = toppings.filter((t) =>
+    const selectedToppingsObjs = filteredToppings.filter((t) =>
       selectedToppingIds.includes(t.topping_id)
     );
 

@@ -1,6 +1,5 @@
 import fs from 'fs';
 import path from 'path';
-import prisma from '../lib/prisma';
 
 export interface VoucherItem {
   voucher_id: number;
@@ -34,7 +33,7 @@ const DEFAULT_VOUCHERS: VoucherItem[] = [
     start_date: '2025-01-01',
     end_date: '2027-12-31',
     usage_limit: 500,
-    used_count: 24,
+    used_count: 13,
     is_active: true,
   },
   {
@@ -49,7 +48,7 @@ const DEFAULT_VOUCHERS: VoucherItem[] = [
     start_date: '2025-01-01',
     end_date: '2027-12-31',
     usage_limit: 500,
-    used_count: 41,
+    used_count: 22,
     is_active: true,
   },
   {
@@ -64,7 +63,7 @@ const DEFAULT_VOUCHERS: VoucherItem[] = [
     start_date: '2025-01-01',
     end_date: '2027-12-31',
     usage_limit: 1000,
-    used_count: 68,
+    used_count: 31,
     is_active: true,
   },
   {
@@ -79,7 +78,7 @@ const DEFAULT_VOUCHERS: VoucherItem[] = [
     start_date: '2025-01-01',
     end_date: '2027-12-31',
     usage_limit: 300,
-    used_count: 15,
+    used_count: 46,
     is_active: true,
   },
   {
@@ -94,22 +93,10 @@ const DEFAULT_VOUCHERS: VoucherItem[] = [
     start_date: '2025-01-01',
     end_date: '2027-12-31',
     usage_limit: 200,
-    used_count: 9,
+    used_count: 18,
     is_active: true,
   },
 ];
-
-function readLegacyJson<T>(filePath: string, fallback: T): T {
-  try {
-    if (fs.existsSync(filePath)) {
-      const raw = fs.readFileSync(filePath, 'utf-8');
-      return JSON.parse(raw) as T;
-    }
-  } catch {
-    // Bỏ qua file JSON cũ hỏng
-  }
-  return fallback;
-}
 
 /**
  * Pure helper tính giảm giá từ voucher (dùng chung cho runtime và unit tests).
@@ -129,8 +116,8 @@ export function evaluateVoucherDiscount(
     return { valid: false, message: 'Mã giảm giá không tồn tại hoặc đã ngừng áp dụng', discount_amount: 0 };
   }
 
-  const start = new Date(`${voucher.start_date}T00:00:00`);
-  const end = new Date(`${voucher.end_date}T23:59:59`);
+  const start = new Date(`${voucher.start_date}T00:00:00+07:00`);
+  const end = new Date(`${voucher.end_date}T23:59:59+07:00`);
   if (!isNaN(start.getTime()) && now < start) {
     return { valid: false, message: 'Mã giảm giá chưa đến thời gian áp dụng', discount_amount: 0 };
   }
@@ -148,6 +135,18 @@ export function evaluateVoucherDiscount(
     };
   }
 
+  const isShippingVoucher =
+    voucher.code.toUpperCase().includes('FREESHIP') ||
+    /phí\s*giao\s*hàng|miễn\s*phí\s*ship|freeship/i.test(voucher.title || '');
+
+  if (isShippingVoucher && shippingFee <= 0) {
+    return {
+      valid: false,
+      message: `Mã ${voucher.code} chỉ áp dụng cho đơn giao tận nơi có phát sinh phí giao hàng`,
+      discount_amount: 0,
+    };
+  }
+
   let discount = 0;
   if (voucher.discount_type === 'percent') {
     discount = Math.round((subtotal * voucher.discount_value) / 100);
@@ -158,7 +157,7 @@ export function evaluateVoucherDiscount(
     discount = voucher.discount_value;
   }
 
-  const maxAllowed = Math.max(0, subtotal + shippingFee);
+  const maxAllowed = isShippingVoucher ? Math.max(0, shippingFee) : Math.max(0, subtotal + shippingFee);
   discount = Math.max(0, Math.min(discount, maxAllowed));
 
   return {
@@ -169,114 +168,87 @@ export function evaluateVoucherDiscount(
   };
 }
 
-let initPromise: Promise<void> | null = null;
-let initialized = false;
+// Hàng đợi tuần tự hóa thao tác ghi file JSON để tránh race condition khi nhiều đơn áp mã cùng lúc
+let writeQueue: Promise<unknown> = Promise.resolve();
+
+function withFileLock<T>(task: () => T | Promise<T>): Promise<T> {
+  const next = writeQueue.then(task, task);
+  writeQueue = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
+function normalizeVoucher(row: any, fallbackId: number): VoucherItem {
+  return {
+    voucher_id: Number(row?.voucher_id) || fallbackId,
+    code: String(row?.code || '').trim().toUpperCase(),
+    title: String(row?.title || ''),
+    description: String(row?.description || ''),
+    discount_type: row?.discount_type === 'percent' ? 'percent' : 'fixed',
+    discount_value: Number(row?.discount_value) || 0,
+    min_order_value: Number(row?.min_order_value) || 0,
+    max_discount: row?.max_discount != null ? Number(row.max_discount) : null,
+    start_date: String(row?.start_date || '2025-01-01'),
+    end_date: String(row?.end_date || '2027-12-31'),
+    usage_limit: Number(row?.usage_limit) || 0,
+    used_count: Number(row?.used_count) || 0,
+    is_active: row?.is_active !== false,
+  };
+}
+
+function writeVouchersAtomic(list: VoucherItem[]): void {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const tmpFile = `${VOUCHERS_FILE}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpFile, `${JSON.stringify(list, null, 2)}\n`, 'utf-8');
+  fs.renameSync(tmpFile, VOUCHERS_FILE);
+}
+
+function readVouchersFromDisk(): VoucherItem[] {
+  if (!fs.existsSync(VOUCHERS_FILE)) {
+    const initial = DEFAULT_VOUCHERS.map((v, idx) => normalizeVoucher(v, idx + 1));
+    writeVouchersAtomic(initial);
+    return initial;
+  }
+  try {
+    const raw = fs.readFileSync(VOUCHERS_FILE, 'utf-8');
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.map((v, idx) => normalizeVoucher(v, idx + 1));
+    }
+  } catch {
+    // Khôi phục danh sách mặc định nếu tệp cấu hình bị hỏng
+  }
+  const fallback = DEFAULT_VOUCHERS.map((v, idx) => normalizeVoucher(v, idx + 1));
+  writeVouchersAtomic(fallback);
+  return fallback;
+}
 
 export class VoucherService {
   /**
-   * Khởi tạo bảng PostgreSQL cho Voucher một lần duy nhất
-   * và tự động di trú dữ liệu từ file backend/data/vouchers.json cũ (nếu bảng còn trống).
+   * Đảm bảo tệp cấu hình mã giảm giá backend/data/vouchers.json tồn tại và sẵn sàng.
+   * Giữ lược đồ PostgreSQL đúng 34 bảng theo Prisma Schema.
    */
   static async ensureInitialized(): Promise<void> {
-    if (initialized) return;
-    if (initPromise) return initPromise;
-
-    initPromise = (async () => {
-      await prisma.$executeRawUnsafe(`
-        CREATE TABLE IF NOT EXISTS vouchers (
-          voucher_id SERIAL PRIMARY KEY,
-          code VARCHAR(50) UNIQUE NOT NULL,
-          title VARCHAR(200) NOT NULL DEFAULT '',
-          description TEXT NOT NULL DEFAULT '',
-          discount_type VARCHAR(20) NOT NULL DEFAULT 'fixed',
-          discount_value INTEGER NOT NULL DEFAULT 0,
-          min_order_value INTEGER NOT NULL DEFAULT 0,
-          max_discount INTEGER,
-          start_date VARCHAR(20) NOT NULL DEFAULT '2025-01-01',
-          end_date VARCHAR(20) NOT NULL DEFAULT '2027-12-31',
-          usage_limit INTEGER NOT NULL DEFAULT 100,
-          used_count INTEGER NOT NULL DEFAULT 0,
-          is_active BOOLEAN NOT NULL DEFAULT true,
-          created_at TIMESTAMP NOT NULL DEFAULT NOW()
-        );
-      `);
-
-      // Di trú Vouchers từ file JSON cũ nếu bảng còn trống
-      const vCount = await prisma.$queryRawUnsafe<Array<{ cnt: number }>>(
-        `SELECT COUNT(*)::int AS cnt FROM vouchers`
-      );
-      if (Number(vCount?.[0]?.cnt || 0) === 0) {
-        const legacyVouchers = readLegacyJson<VoucherItem[]>(VOUCHERS_FILE, DEFAULT_VOUCHERS);
-        const seedList = Array.isArray(legacyVouchers) && legacyVouchers.length > 0 ? legacyVouchers : DEFAULT_VOUCHERS;
-        for (const v of seedList) {
-          await prisma.$executeRawUnsafe(
-            `
-            INSERT INTO vouchers (
-              code, title, description, discount_type, discount_value,
-              min_order_value, max_discount, start_date, end_date,
-              usage_limit, used_count, is_active
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-            ON CONFLICT (code) DO NOTHING
-            `,
-            String(v.code || '').trim().toUpperCase(),
-            String(v.title || ''),
-            String(v.description || ''),
-            v.discount_type === 'percent' ? 'percent' : 'fixed',
-            Number(v.discount_value) || 0,
-            Number(v.min_order_value) || 0,
-            v.max_discount != null ? Number(v.max_discount) : null,
-            String(v.start_date || '2025-01-01'),
-            String(v.end_date || '2027-12-31'),
-            Number(v.usage_limit) || 100,
-            Number(v.used_count) || 0,
-            v.is_active !== false
-          );
-        }
-      }
-
-      initialized = true;
-    })().catch((err) => {
-      initPromise = null;
-      throw err;
+    await withFileLock(() => {
+      readVouchersFromDisk();
     });
-
-    return initPromise;
-  }
-
-  private static mapVoucherRow(row: any): VoucherItem {
-    return {
-      voucher_id: Number(row.voucher_id),
-      code: String(row.code),
-      title: String(row.title || ''),
-      description: String(row.description || ''),
-      discount_type: row.discount_type === 'percent' ? 'percent' : 'fixed',
-      discount_value: Number(row.discount_value) || 0,
-      min_order_value: Number(row.min_order_value) || 0,
-      max_discount: row.max_discount != null ? Number(row.max_discount) : null,
-      start_date: String(row.start_date || '2025-01-01'),
-      end_date: String(row.end_date || '2027-12-31'),
-      usage_limit: Number(row.usage_limit) || 0,
-      used_count: Number(row.used_count) || 0,
-      is_active: Boolean(row.is_active),
-    };
   }
 
   static async loadVouchers(): Promise<VoucherItem[]> {
-    await this.ensureInitialized();
-    const rows = await prisma.$queryRawUnsafe<any[]>(
-      `SELECT * FROM vouchers ORDER BY voucher_id DESC`
-    );
-    return rows.map((r) => this.mapVoucherRow(r));
+    const list = await withFileLock(() => readVouchersFromDisk());
+    return [...list].sort((a, b) => b.voucher_id - a.voucher_id);
   }
 
-  static async listActiveVouchers(): Promise<VoucherItem[]> {
+  static async listActiveVouchers(now = new Date()): Promise<VoucherItem[]> {
     const vouchers = await this.loadVouchers();
-    const now = new Date();
     return vouchers.filter((v) => {
       if (!v.is_active) return false;
       if (v.usage_limit > 0 && v.used_count >= v.usage_limit) return false;
-      const end = new Date(`${v.end_date}T23:59:59`);
+      const start = new Date(`${v.start_date}T00:00:00+07:00`);
+      if (!isNaN(start.getTime()) && start > now) return false;
+      const end = new Date(`${v.end_date}T23:59:59+07:00`);
       if (!isNaN(end.getTime()) && end < now) return false;
       return true;
     });
@@ -297,142 +269,193 @@ export class VoucherService {
       return { valid: false, message: 'Vui lòng nhập mã giảm giá', discount_amount: 0 };
     }
 
-    await this.ensureInitialized();
-    const rows = await prisma.$queryRawUnsafe<any[]>(
-      `SELECT * FROM vouchers WHERE UPPER(code) = $1 LIMIT 1`,
-      cleanCode
-    );
-    const voucher = rows[0] ? this.mapVoucherRow(rows[0]) : null;
+    const vouchers = await withFileLock(() => readVouchersFromDisk());
+    const voucher = vouchers.find((v) => v.code.toUpperCase() === cleanCode) || null;
     return evaluateVoucherDiscount(voucher, subtotal, shippingFee);
   }
 
   /**
-   * Tăng lượt sử dụng voucher nguyên tử trong PostgreSQL (chống race condition vượt usage_limit).
+   * Tăng lượt sử dụng voucher tuần tự (chống race condition vượt usage_limit).
    */
   static async incrementVoucherUsage(code: string): Promise<boolean> {
     const cleanCode = (code || '').trim().toUpperCase();
     if (!cleanCode) return false;
-    await this.ensureInitialized();
-    const affected = await prisma.$executeRawUnsafe(
-      `
-      UPDATE vouchers
-      SET used_count = used_count + 1
-      WHERE UPPER(code) = $1
-        AND is_active = true
-        AND (usage_limit <= 0 OR used_count < usage_limit)
-      `,
-      cleanCode
-    );
-    return Number(affected) > 0;
+
+    return withFileLock(() => {
+      const list = readVouchersFromDisk();
+      const target = list.find((v) => v.code.toUpperCase() === cleanCode);
+      if (!target || !target.is_active) return false;
+      if (target.usage_limit > 0 && target.used_count >= target.usage_limit) return false;
+
+      target.used_count += 1;
+      writeVouchersAtomic(list);
+      return true;
+    });
+  }
+
+  /**
+   * Hoàn lại lượt sử dụng voucher nếu transaction tạo đơn thất bại sau khi đã giữ chỗ.
+   */
+  static async decrementVoucherUsage(code: string): Promise<void> {
+    const cleanCode = (code || '').trim().toUpperCase();
+    if (!cleanCode) return;
+
+    await withFileLock(() => {
+      const list = readVouchersFromDisk();
+      const target = list.find((v) => v.code.toUpperCase() === cleanCode);
+      if (!target) return;
+
+      target.used_count = Math.max(0, target.used_count - 1);
+      writeVouchersAtomic(list);
+    });
+  }
+
+  /**
+   * Đồng bộ số lượt sử dụng (phục vụ script seed dữ liệu mẫu).
+   */
+  static async setVoucherUsedCount(voucherId: number, usedCount: number): Promise<void> {
+    await withFileLock(() => {
+      const list = readVouchersFromDisk();
+      const target = list.find((v) => v.voucher_id === voucherId);
+      if (!target) return;
+
+      target.used_count = Math.max(0, Math.floor(Number(usedCount) || 0));
+      writeVouchersAtomic(list);
+    });
   }
 
   static async createVoucher(payload: Partial<VoucherItem>): Promise<VoucherItem> {
-    await this.ensureInitialized();
     const code = (payload.code || '').trim().toUpperCase();
     if (!code) {
       throw new Error('Mã giảm giá không được để trống');
     }
 
-    const existing = await prisma.$queryRawUnsafe<Array<{ voucher_id: number }>>(
-      `SELECT voucher_id FROM vouchers WHERE UPPER(code) = $1 LIMIT 1`,
-      code
-    );
-    if (existing.length > 0) {
-      throw new Error(`Mã ${code} đã tồn tại`);
+    const discountType = payload.discount_type === 'percent' ? 'percent' : 'fixed';
+    const rawDiscountVal = Number(payload.discount_value);
+    if (!Number.isFinite(rawDiscountVal) || rawDiscountVal <= 0) {
+      throw new Error('Giá trị giảm phải lớn hơn 0');
+    }
+    if (discountType === 'percent' && rawDiscountVal > 100) {
+      throw new Error('Phần trăm giảm giá không được vượt quá 100%');
     }
 
-    const rows = await prisma.$queryRawUnsafe<any[]>(
-      `
-      INSERT INTO vouchers (
-        code, title, description, discount_type, discount_value,
-        min_order_value, max_discount, start_date, end_date,
-        usage_limit, used_count, is_active
-      )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 0, $11)
-      RETURNING *
-      `,
-      code,
-      payload.title || `Ưu đãi ${code}`,
-      payload.description || '',
-      payload.discount_type === 'percent' ? 'percent' : 'fixed',
-      Math.max(0, Number(payload.discount_value) || 0),
-      Math.max(0, Number(payload.min_order_value) || 0),
-      payload.max_discount != null ? Math.max(0, Number(payload.max_discount)) : null,
-      payload.start_date || new Date().toISOString().slice(0, 10),
-      payload.end_date || '2027-12-31',
-      Math.max(0, Number(payload.usage_limit) || 100),
-      payload.is_active !== false
-    );
-    return this.mapVoucherRow(rows[0]);
+    const startDate = payload.start_date || new Date().toISOString().slice(0, 10);
+    const endDate = payload.end_date || '2027-12-31';
+    if (endDate < startDate) {
+      throw new Error('Ngày kết thúc phải sau hoặc bằng ngày bắt đầu');
+    }
+
+    const parsedUsageLimit =
+      payload.usage_limit !== undefined &&
+      payload.usage_limit !== null &&
+      String(payload.usage_limit).trim() !== ''
+        ? Math.max(0, Math.floor(Number(payload.usage_limit) || 0))
+        : 100;
+
+    return withFileLock(() => {
+      const list = readVouchersFromDisk();
+      if (list.some((v) => v.code.toUpperCase() === code)) {
+        throw new Error(`Mã ${code} đã tồn tại`);
+      }
+
+      const nextId = list.reduce((maxId, v) => Math.max(maxId, v.voucher_id), 0) + 1;
+      const created: VoucherItem = {
+        voucher_id: nextId,
+        code,
+        title: payload.title || `Ưu đãi ${code}`,
+        description: payload.description || '',
+        discount_type: discountType,
+        discount_value: Math.round(rawDiscountVal),
+        min_order_value: Math.max(0, Math.round(Number(payload.min_order_value) || 0)),
+        max_discount: payload.max_discount != null ? Math.max(0, Math.round(Number(payload.max_discount))) : null,
+        start_date: startDate,
+        end_date: endDate,
+        usage_limit: parsedUsageLimit,
+        used_count: 0,
+        is_active: payload.is_active !== false,
+      };
+
+      list.push(created);
+      writeVouchersAtomic(list);
+      return created;
+    });
   }
 
   static async updateVoucher(voucherId: number, payload: Partial<VoucherItem>): Promise<VoucherItem> {
-    await this.ensureInitialized();
-    const currentRows = await prisma.$queryRawUnsafe<any[]>(
-      `SELECT * FROM vouchers WHERE voucher_id = $1 LIMIT 1`,
-      voucherId
-    );
-    if (!currentRows[0]) {
-      throw new Error('Không tìm thấy mã giảm giá');
-    }
-    const current = this.mapVoucherRow(currentRows[0]);
-    const updatedCode = payload.code ? payload.code.trim().toUpperCase() : current.code;
+    return withFileLock(() => {
+      const list = readVouchersFromDisk();
+      const idx = list.findIndex((v) => v.voucher_id === voucherId);
+      if (idx === -1) {
+        throw new Error('Không tìm thấy mã giảm giá');
+      }
 
-    if (updatedCode !== current.code) {
-      const dup = await prisma.$queryRawUnsafe<Array<{ voucher_id: number }>>(
-        `SELECT voucher_id FROM vouchers WHERE UPPER(code) = $1 AND voucher_id <> $2 LIMIT 1`,
-        updatedCode,
-        voucherId
-      );
-      if (dup.length > 0) {
+      const current = list[idx];
+      const updatedCode = payload.code ? payload.code.trim().toUpperCase() : current.code;
+
+      const nextDiscountType =
+        payload.discount_type !== undefined
+          ? payload.discount_type === 'percent'
+            ? 'percent'
+            : 'fixed'
+          : current.discount_type;
+      const nextDiscountVal =
+        payload.discount_value !== undefined ? Number(payload.discount_value) : current.discount_value;
+      if (!Number.isFinite(nextDiscountVal) || nextDiscountVal <= 0) {
+        throw new Error('Giá trị giảm phải lớn hơn 0');
+      }
+      if (nextDiscountType === 'percent' && nextDiscountVal > 100) {
+        throw new Error('Phần trăm giảm giá không được vượt quá 100%');
+      }
+
+      const nextStartDate = payload.start_date !== undefined ? payload.start_date : current.start_date;
+      const nextEndDate = payload.end_date !== undefined ? payload.end_date : current.end_date;
+      if (nextEndDate < nextStartDate) {
+        throw new Error('Ngày kết thúc phải sau hoặc bằng ngày bắt đầu');
+      }
+
+      if (updatedCode !== current.code && list.some((v) => v.voucher_id !== voucherId && v.code.toUpperCase() === updatedCode)) {
         throw new Error(`Mã ${updatedCode} đã tồn tại`);
       }
-    }
 
-    const updatedRows = await prisma.$queryRawUnsafe<any[]>(
-      `
-      UPDATE vouchers
-      SET
-        code = $1,
-        title = $2,
-        description = $3,
-        discount_type = $4,
-        discount_value = $5,
-        min_order_value = $6,
-        max_discount = $7,
-        start_date = $8,
-        end_date = $9,
-        usage_limit = $10,
-        is_active = $11
-      WHERE voucher_id = $12
-      RETURNING *
-      `,
-      updatedCode,
-      payload.title !== undefined ? payload.title : current.title,
-      payload.description !== undefined ? payload.description : current.description,
-      payload.discount_type !== undefined
-        ? payload.discount_type === 'percent'
-          ? 'percent'
-          : 'fixed'
-        : current.discount_type,
-      payload.discount_value !== undefined ? Math.max(0, Number(payload.discount_value)) : current.discount_value,
-      payload.min_order_value !== undefined ? Math.max(0, Number(payload.min_order_value)) : current.min_order_value,
-      payload.max_discount !== undefined
-        ? payload.max_discount != null
-          ? Math.max(0, Number(payload.max_discount))
-          : null
-        : current.max_discount,
-      payload.start_date !== undefined ? payload.start_date : current.start_date,
-      payload.end_date !== undefined ? payload.end_date : current.end_date,
-      payload.usage_limit !== undefined ? Math.max(0, Number(payload.usage_limit)) : current.usage_limit,
-      payload.is_active !== undefined ? Boolean(payload.is_active) : current.is_active,
-      voucherId
-    );
-    return this.mapVoucherRow(updatedRows[0]);
+      const updated: VoucherItem = {
+        ...current,
+        code: updatedCode,
+        title: payload.title !== undefined ? payload.title : current.title,
+        description: payload.description !== undefined ? payload.description : current.description,
+        discount_type: nextDiscountType,
+        discount_value: Math.round(nextDiscountVal),
+        min_order_value:
+          payload.min_order_value !== undefined
+            ? Math.max(0, Math.round(Number(payload.min_order_value)))
+            : current.min_order_value,
+        max_discount:
+          payload.max_discount !== undefined
+            ? payload.max_discount != null
+              ? Math.max(0, Math.round(Number(payload.max_discount)))
+              : null
+            : current.max_discount,
+        start_date: nextStartDate,
+        end_date: nextEndDate,
+        usage_limit:
+          payload.usage_limit !== undefined
+            ? Math.max(0, Math.floor(Number(payload.usage_limit) || 0))
+            : current.usage_limit,
+        is_active: payload.is_active !== undefined ? Boolean(payload.is_active) : current.is_active,
+      };
+
+      list[idx] = updated;
+      writeVouchersAtomic(list);
+      return updated;
+    });
   }
 
   static async deleteVoucher(voucherId: number): Promise<void> {
-    await this.ensureInitialized();
-    await prisma.$executeRawUnsafe(`DELETE FROM vouchers WHERE voucher_id = $1`, voucherId);
+    await withFileLock(() => {
+      const list = readVouchersFromDisk();
+      const filtered = list.filter((v) => v.voucher_id !== voucherId);
+      if (filtered.length !== list.length) {
+        writeVouchersAtomic(filtered);
+      }
+    });
   }
 }

@@ -197,8 +197,12 @@ export class BasketAnalysisService {
    * - Khử trùng (order_id, dish_id) để mỗi món chỉ tính 1 lần / đơn
    */
   private static async loadTransactions(year?: number): Promise<number[][]> {
-    const yearFilter = year
-      ? `AND o.created_at >= '${year}-01-01'::timestamp AND o.created_at < '${year + 1}-01-01'::timestamp`
+    const validYear =
+      typeof year === 'number' && Number.isInteger(year) && year >= 2000 && year <= 2100
+        ? year
+        : undefined;
+    const yearFilter = validYear
+      ? `AND o.created_at >= '${validYear}-01-01 00:00:00+07'::timestamptz AND o.created_at < '${validYear + 1}-01-01 00:00:00+07'::timestamptz`
       : '';
     const rows = await prisma.$queryRawUnsafe<Array<{ order_id: number; dish_id: number }>>(`
       SELECT DISTINCT order_id, dish_id FROM (
@@ -1326,8 +1330,8 @@ export class BasketAnalysisService {
 
     const job = (async (): Promise<RangeCountsCacheEntry> => {
       const clauses: string[] = [];
-      if (validStart) clauses.push(`AND o.created_at >= '${validStart}'::date`);
-      if (validEnd) clauses.push(`AND o.created_at < ('${validEnd}'::date + INTERVAL '1 day')`);
+      if (validStart) clauses.push(`AND o.created_at >= '${validStart} 00:00:00+07'::timestamptz`);
+      if (validEnd) clauses.push(`AND o.created_at < ('${validEnd} 00:00:00+07'::timestamptz + INTERVAL '1 day')`);
       const dateFilter = clauses.join(' ');
 
       const [dishMeta, rows] = await Promise.all([

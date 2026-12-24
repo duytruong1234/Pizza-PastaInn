@@ -136,12 +136,13 @@ export default function PopularDishes({ initialDishes }: { initialDishes?: DishI
     const fetchPopular = async () => {
       try {
         const res = await fetch(`${API_BASE}/recommendations/popular`);
+        if (!res.ok) return;
         const json = await res.json();
         if (json.success && json.data) {
           setDishes(json.data);
         }
       } catch (error) {
-        console.error('Failed to fetch popular dishes:', error);
+        console.warn('Failed to fetch popular dishes:', error);
       } finally {
         setIsLoading(false);
       }

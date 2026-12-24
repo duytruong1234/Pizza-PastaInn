@@ -270,10 +270,22 @@ export class AddressController {
       }
 
       await prisma.$transaction(async (tx) => {
-        // Delete the address
-        await tx.userAddress.delete({
+        // Kiểm tra xem địa chỉ đã từng được tham chiếu bởi đơn hàng cũ chưa (FK onDelete: NoAction)
+        const referencedOrders = await tx.order.count({
           where: { user_address_id: addressId },
         });
+
+        if (referencedOrders > 0) {
+          // Gỡ khỏi sổ địa chỉ của user nhưng vẫn giữ nguyên lịch sử giao hàng trên các đơn cũ
+          await tx.userAddress.update({
+            where: { user_address_id: addressId },
+            data: { user_id: null, is_default: false },
+          });
+        } else {
+          await tx.userAddress.delete({
+            where: { user_address_id: addressId },
+          });
+        }
 
         // If the deleted address was default, set another address as default
         if (existing.is_default) {

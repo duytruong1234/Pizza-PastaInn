@@ -29,6 +29,15 @@ export interface PrintableOrderData {
   items: PrintableOrderItem[];
 }
 
+export function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export function printOrderReceipt(order: PrintableOrderData) {
   if (typeof window === 'undefined') return;
 
@@ -56,41 +65,49 @@ export function printOrderReceipt(order: PrintableOrderData) {
       const subHtml =
         item.subDetails && item.subDetails.length > 0
           ? `<div style="padding-left:10px;font-size:11px;color:#444;margin-top:2px;">${item.subDetails
-              .map((line) => `<div>- ${line}</div>`)
+              .map((line) => `<div>- ${escapeHtml(line)}</div>`)
               .join('')}</div>`
           : '';
       const specHtml = item.spec
-        ? `<div style="font-size:11px;color:#555;">${item.spec}</div>`
+        ? `<div style="font-size:11px;color:#555;">${escapeHtml(item.spec)}</div>`
         : '';
       const noteHtml = item.note
-        ? `<div style="font-size:11px;font-style:italic;color:#333;">Ghi chú món: ${item.note}</div>`
+        ? `<div style="font-size:11px;font-style:italic;color:#333;">Ghi chú món: ${escapeHtml(item.note)}</div>`
         : '';
 
       return `
         <tr>
           <td style="padding:6px 0;vertical-align:top;border-bottom:1px dashed #ddd;">
-            <div style="font-weight:700;font-size:12.5px;">${idx + 1}. ${item.name}</div>
+            <div style="font-weight:700;font-size:12.5px;">${idx + 1}. ${escapeHtml(item.name)}</div>
             ${specHtml}
             ${subHtml}
             ${noteHtml}
           </td>
           <td style="padding:6px 4px;text-align:center;vertical-align:top;border-bottom:1px dashed #ddd;font-weight:600;">
-            x${item.quantity}
+            x${Number(item.quantity) || 1}
           </td>
           <td style="padding:6px 0;text-align:right;vertical-align:top;border-bottom:1px dashed #ddd;font-weight:700;white-space:nowrap;">
-            ${formatPrice(item.totalPrice)}
+            ${escapeHtml(formatPrice(item.totalPrice))}
           </td>
         </tr>
       `;
     })
     .join('');
 
+  const safeOrderId = escapeHtml(order.order_id);
+  const safeStoreName = escapeHtml(order.store_name || 'Hệ thống Pizza Genie TP.HCM');
+  const safeCustomerName = escapeHtml(order.customer_name || 'Khách lẻ');
+  const safeCustomerPhone = escapeHtml(order.customer_phone || '-');
+  const safeCustomerAddress = escapeHtml(order.customer_address || '');
+  const safeOrderNote = escapeHtml(order.order_note || '');
+  const safeCreatedStr = escapeHtml(createdStr);
+
   const html = `
     <!DOCTYPE html>
     <html lang="vi">
     <head>
       <meta charset="utf-8" />
-      <title>Hóa đơn #${order.order_id} - Pizza Genie</title>
+      <title>Hóa đơn #${safeOrderId} - Pizza Genie</title>
       <style>
         * { box-sizing: border-box; }
         body {
@@ -220,21 +237,21 @@ export function printOrderReceipt(order: PrintableOrderData) {
       <div class="receipt">
         <div class="header">
           <div class="brand">PIZZA GENIE</div>
-          <div class="sub">${order.store_name || 'Hệ thống Pizza Genie TP.HCM'}</div>
+          <div class="sub">${safeStoreName}</div>
           <div class="sub">Hotline: 028 3924 0343</div>
-          <div class="order-badge">PHIẾU ĐƠN HÀNG #${order.order_id}</div>
+          <div class="order-badge">PHIẾU ĐƠN HÀNG #${safeOrderId}</div>
         </div>
 
         <div class="meta">
-          <div class="meta-row"><span>Thời gian:</span><strong>${createdStr}</strong></div>
+          <div class="meta-row"><span>Thời gian:</span><strong>${safeCreatedStr}</strong></div>
           <div class="meta-row"><span>Hình thức:</span><strong>${
             order.order_type === 'pickup' ? 'Nhận tại cửa hàng' : 'Giao hàng tận nơi'
           }</strong></div>
-          <div class="meta-row"><span>Khách hàng:</span><strong>${order.customer_name || 'Khách lẻ'}</strong></div>
-          <div class="meta-row"><span>Điện thoại:</span><strong>${order.customer_phone || '-'}</strong></div>
+          <div class="meta-row"><span>Khách hàng:</span><strong>${safeCustomerName}</strong></div>
+          <div class="meta-row"><span>Điện thoại:</span><strong>${safeCustomerPhone}</strong></div>
           ${
             order.order_type !== 'pickup' && order.customer_address
-              ? `<div style="margin-top:4px;"><span>Địa chỉ giao:</span> <strong>${order.customer_address}</strong></div>`
+              ? `<div style="margin-top:4px;"><span>Địa chỉ giao:</span> <strong>${safeCustomerAddress}</strong></div>`
               : ''
           }
         </div>
@@ -254,7 +271,7 @@ export function printOrderReceipt(order: PrintableOrderData) {
 
         ${
           order.order_note
-            ? `<div class="note-box"><strong>Ghi chú & Gia vị kèm theo:</strong><br/>${order.order_note}</div>`
+            ? `<div class="note-box"><strong>Ghi chú & Gia vị kèm theo:</strong><br/>${safeOrderNote}</div>`
             : ''
         }
 

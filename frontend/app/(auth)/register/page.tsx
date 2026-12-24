@@ -64,19 +64,27 @@ export default function RegisterPage() {
     e.preventDefault();
     setError('');
 
+    const normalizedEmail = formData.email.trim().toLowerCase();
+    const normalizedPhone = formData.phone.replace(/\s+/g, '').trim();
+
     if (formData.password !== formData.confirmPassword) {
       setError('Mật khẩu xác nhận không khớp.');
       return;
     }
 
-    if (!formData.email) {
+    if (!normalizedEmail) {
       setError('Vui lòng nhập địa chỉ email.');
+      return;
+    }
+
+    if (normalizedPhone && !/^[0-9]{10,11}$/.test(normalizedPhone)) {
+      setError('Số điện thoại không hợp lệ (cần 10–11 chữ số).');
       return;
     }
 
     setSendingOtp(true);
     try {
-      await api.post('/auth/send-otp', { email: formData.email });
+      await api.post('/auth/send-otp', { email: normalizedEmail });
       setShowOtpModal(true);
       setOtpValues(['', '', '', '', '', '']);
       setOtpError('');
@@ -95,7 +103,7 @@ export default function RegisterPage() {
     setSendingOtp(true);
     setOtpError('');
     try {
-      await api.post('/auth/send-otp', { email: formData.email });
+      await api.post('/auth/send-otp', { email: formData.email.trim().toLowerCase() });
       setCountdown(300);
       setOtpValues(['', '', '', '', '', '']);
       otpRefs.current[0]?.focus();
@@ -145,14 +153,17 @@ export default function RegisterPage() {
     setOtpError('');
 
     try {
+      const normalizedEmail = formData.email.trim().toLowerCase();
+      const normalizedPhone = formData.phone.replace(/\s+/g, '').trim();
+
       // Verify OTP first
-      await api.post('/auth/verify-otp', { email: formData.email, otp });
+      await api.post('/auth/verify-otp', { email: normalizedEmail, otp });
 
       // Then register
       const response = await api.post('/auth/register', {
-        username: formData.username,
-        email: formData.email,
-        phone: formData.phone || undefined,
+        username: formData.username.trim(),
+        email: normalizedEmail,
+        phone: normalizedPhone || undefined,
         password: formData.password,
       });
 

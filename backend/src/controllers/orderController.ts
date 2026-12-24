@@ -76,13 +76,21 @@ export class OrderController {
         }
       }
 
-      // Validate customer info cho khách vãng lai
+      // Validate customer info cho khách vãng lai & đảm bảo thành viên có SĐT khi giao hàng
       if (!verifiedUserId) {
         if (!rawInput.customer_name || !String(rawInput.customer_name).trim()) {
           return sendError(res, 'Vui lòng nhập tên người nhận', 400);
         }
         if (!rawInput.customer_phone || !String(rawInput.customer_phone).trim()) {
           return sendError(res, 'Vui lòng nhập số điện thoại', 400);
+        }
+      } else if (!rawInput.customer_phone || !String(rawInput.customer_phone).trim()) {
+        const member = await prisma.user.findUnique({
+          where: { user_id: verifiedUserId },
+          select: { phone: true },
+        });
+        if (!member?.phone || !member.phone.trim()) {
+          return sendError(res, 'Vui lòng nhập số điện thoại người nhận', 400);
         }
       }
 
@@ -195,13 +203,22 @@ export class OrderController {
       }
 
       const orders = await OrderService.getOrdersByPhone(phone);
-      const safeOrders = orders.map((order) => ({
-        ...order,
-        customer_email: isStaff(req) || (req.user && req.user.user_id === order.user_id)
-          ? order.customer_email
-          : maskEmail(order.customer_email),
-        order_access_token: signGuestOrderToken(order.order_id),
-      }));
+      const safeOrders = orders.map((order) => {
+        const isOwnerOrStaff =
+          isStaff(req) || Boolean(order.user_id && req.user && req.user.user_id === order.user_id);
+        // Chỉ cấp order_access_token cho đơn khách vãng lai (user_id === null) hoặc đúng chính chủ / nhân viên
+        // Ngăn người lạ biết SĐT có thể hủy/sửa đơn hàng của tài khoản thành viên
+        const canIssueOrderToken = !order.user_id || isOwnerOrStaff;
+        return {
+          ...order,
+          customer_email: isOwnerOrStaff
+            ? order.customer_email
+            : maskEmail(order.customer_email),
+          ...(canIssueOrderToken
+            ? { order_access_token: signGuestOrderToken(order.order_id) }
+            : {}),
+        };
+      });
 
       return sendSuccess(res, { data: safeOrders });
     } catch (error) {

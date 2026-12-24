@@ -153,7 +153,9 @@ export default function OrderLookupPage() {
     if (!trimmed) return;
     setRefreshing(true);
     try {
-      const res = await fetch(`${API_BASE}/orders/phone/${trimmed}`);
+      const token = useAuthStore.getState().token;
+      const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+      const res = await fetch(`${API_BASE}/orders/phone/${encodeURIComponent(trimmed)}`, { headers });
       if (res.ok) {
         const json = await res.json();
         if (json.success && Array.isArray(json.data)) {
@@ -799,7 +801,7 @@ export default function OrderLookupPage() {
                                         {dishName}
                                       </h4>
                                       <span className={`text-xs font-extrabold whitespace-nowrap ${isDark ? 'text-[#f5c043]' : 'text-[#ee2828]'}`}>
-                                        {formatPrice(item.order_price * item.quantity)}
+                                        {formatPrice(item.order_price)}
                                       </span>
                                     </div>
                                     <div className={`text-[11.5px] font-semibold ${isDark ? 'text-zinc-400' : 'text-zinc-500'}`}>
@@ -1055,7 +1057,7 @@ export default function OrderLookupPage() {
                                     ? 'Pizza Nửa - Nửa (Half & Half)'
                                     : it.dish_price?.dish?.dish_name || 'Món ăn',
                                   quantity: it.quantity,
-                                  totalPrice: it.order_price * it.quantity,
+                                  totalPrice: Number(it.order_price || 0),
                                   spec: [
                                     it.dish_price?.size?.size_name ? `Cỡ: ${it.dish_price.size.size_name}` : '',
                                     it.dish_price?.crust?.crust_name &&

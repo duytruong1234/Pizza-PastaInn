@@ -65,24 +65,25 @@ const upload = multer({
 // POST /api/auth/send-otp — Gửi mã OTP xác thực email
 router.post('/send-otp', authOtpLimiter, async (req, res) => {
   try {
-    const { email } = req.body;
+    const { email } = req.body || {};
     if (!email || typeof email !== 'string') {
       return res.status(400).json({ success: false, message: 'Email không hợp lệ' });
     }
 
+    const trimmedEmail = email.trim().toLowerCase();
     // Validate email format
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(email)) {
+    if (!emailRegex.test(trimmedEmail)) {
       return res.status(400).json({ success: false, message: 'Định dạng email không hợp lệ' });
     }
 
-    const otp = createOtp(email);
+    const otp = createOtp(trimmedEmail, 'verify');
     if (!otp) {
       return res.status(429).json({ success: false, message: 'Bạn đã gửi quá nhiều yêu cầu. Vui lòng thử lại sau 10 phút.' });
     }
 
     // Gửi email OTP
-    const sent = await sendOtpEmail(email, otp);
+    const sent = await sendOtpEmail(trimmedEmail, otp);
     if (!sent) {
       return res.status(500).json({ success: false, message: 'Không thể gửi email OTP. Vui lòng thử lại.' });
     }
@@ -102,7 +103,7 @@ router.post('/verify-otp', authOtpLimiter, (req, res) => {
       return res.status(400).json({ success: false, message: 'Thiếu email hoặc mã OTP' });
     }
 
-    const isValid = verifyOtp(email, otp);
+    const isValid = verifyOtp(String(email).trim().toLowerCase(), String(otp).trim(), 'verify');
     if (!isValid) {
       return res.status(400).json({ success: false, message: 'Mã OTP không đúng hoặc đã hết hạn' });
     }
@@ -136,7 +137,7 @@ router.post('/forgot-password/send-otp', authOtpLimiter, async (req, res) => {
       return res.status(403).json({ success: false, message: 'Tài khoản này đang bị khóa, vui lòng liên hệ hỗ trợ' });
     }
 
-    const otp = createOtp(trimmedEmail);
+    const otp = createOtp(trimmedEmail, 'reset');
     if (!otp) {
       return res.status(429).json({ success: false, message: 'Bạn đã gửi quá nhiều yêu cầu. Vui lòng thử lại sau 10 phút.' });
     }
@@ -166,18 +167,22 @@ router.post('/forgot-password/reset', authOtpLimiter, async (req, res) => {
     }
 
     const trimmedEmail = String(email).trim().toLowerCase();
-    const isValid = verifyOtp(trimmedEmail, String(otp).trim());
+    const isValid = verifyOtp(trimmedEmail, String(otp).trim(), 'reset');
     if (!isValid) {
       return res.status(400).json({ success: false, message: 'Mã OTP không chính xác hoặc đã hết hạn' });
     }
 
     const user = await prisma.user.findFirst({
       where: { email: { equals: trimmedEmail, mode: 'insensitive' } },
-      select: { user_id: true },
+      select: { user_id: true, user_status: true },
     });
 
     if (!user) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản' });
+    }
+
+    if (user.user_status === false) {
+      return res.status(403).json({ success: false, message: 'Tài khoản này đang bị khóa, vui lòng liên hệ hỗ trợ' });
     }
 
     const salt = await bcrypt.genSalt(10);

@@ -11,7 +11,7 @@ export default async function Header() {
       }
     }
   } catch (err) {
-    console.error('Error fetching store name:', err);
+    console.warn('Error fetching store name:', err);
   }
 
   return <HeaderClient storeName={storeName} />;

@@ -35,10 +35,30 @@ export class CartController {
    */
   static async addItem(req: AuthRequest, res: Response) {
     try {
-      const { type } = req.body;
+      const { type, quantity, price_cart } = req.body || {};
 
       if (!type || !['regular', 'half_half', 'combo'].includes(type)) {
         return sendError(res, 'Loại sản phẩm không hợp lệ. Hỗ trợ: regular, half_half, combo', 400);
+      }
+
+      const parsedQty = Number(quantity);
+      if (!Number.isInteger(parsedQty) || parsedQty < 1 || parsedQty > 100) {
+        return sendError(res, 'Số lượng sản phẩm không hợp lệ (1–100)', 400);
+      }
+
+      const parsedPrice = Number(price_cart);
+      if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+        return sendError(res, 'Giá sản phẩm không hợp lệ', 400);
+      }
+
+      if (type === 'regular' && !req.body.dish_price_id) {
+        return sendError(res, 'Thiếu mã biến thể món ăn (dish_price_id)', 400);
+      }
+      if (type === 'half_half' && (!Array.isArray(req.body.halves) || req.body.halves.length !== 2)) {
+        return sendError(res, 'Pizza Nửa-Nửa cần chọn đủ 2 nửa pizza', 400);
+      }
+      if (type === 'combo' && (!req.body.combo_id || !Array.isArray(req.body.combo_selections))) {
+        return sendError(res, 'Thiếu thông tin combo hoặc danh sách món trong combo', 400);
       }
 
       // Luôn lấy user_id từ JWT đã xác thực (không tin user_id giả mạo trong body)
@@ -60,6 +80,8 @@ export class CartController {
 
       const result = await CartService.addItemToCart({
         ...req.body,
+        quantity: parsedQty,
+        price_cart: Math.round(parsedPrice),
         user_id: verifiedUserId,
         cart_id: safeCartId,
       });
@@ -70,9 +92,10 @@ export class CartController {
         data: { ...result, cart_token },
         message: 'Đã thêm vào giỏ hàng thành công'
       });
-    } catch (error) {
-      console.error('Cart add error:', error);
-      return sendError(res, 'Lỗi thêm vào giỏ hàng', 500);
+    } catch (error: any) {
+      const statusCode = typeof error?.statusCode === 'number' ? error.statusCode : 500;
+      if (statusCode >= 500) console.error('Cart add error:', error);
+      return sendError(res, error?.message || 'Lỗi thêm vào giỏ hàng', statusCode);
     }
   }
 
@@ -130,11 +153,11 @@ export class CartController {
         return sendSuccess(res, { data: null, message: 'Chưa có giỏ hàng' });
       }
 
-      // Cập nhật lại tổng tiền cho chính xác
-      await CartService.recalculateCartTotal(cart.cart_id);
+      // Cập nhật lại tổng tiền cho chính xác trước khi trả về
+      const freshTotal = await CartService.recalculateCartTotal(cart.cart_id);
 
       return sendSuccess(res, {
-        data: { ...cart, cart_token: signGuestCartToken(cart.cart_id) },
+        data: { ...cart, total_price_cart: freshTotal, cart_token: signGuestCartToken(cart.cart_id) },
         message: 'Lấy giỏ hàng thành công'
       });
     } catch (error) {

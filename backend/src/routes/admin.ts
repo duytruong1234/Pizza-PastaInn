@@ -19,6 +19,76 @@ const router = Router();
 // Tất cả route admin đều cần đăng nhập + role admin/cashier
 router.use(verifyToken, checkRole('admin', 'cashier'));
 
+// Middleware chỉ dành cho Quản trị viên (admin) đối với các thao tác ghi/xóa danh mục, thực đơn, cấu hình & dữ liệu gốc
+const requireAdmin = checkRole('admin');
+
+const VALID_ADMIN_ORDER_STATUSES = new Set([
+  'pending',
+  'confirmed',
+  'preparing',
+  'shipped',
+  'delivering',
+  'arrived',
+  'completed',
+  'cancelled',
+]);
+
+function parsePositiveInt(val: unknown): number | null {
+  if (val === undefined || val === null || val === '') return null;
+  const num = Number(val);
+  if (!Number.isInteger(num) || num <= 0) return null;
+  return num;
+}
+
+function parsePagination(query: Record<string, unknown>, defaultLimit = 20, maxLimit = 100) {
+  const rawPage = Number(query.page);
+  const rawLimit = Number(query.limit);
+  const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
+  const limit =
+    Number.isFinite(rawLimit) && rawLimit >= 1
+      ? Math.min(maxLimit, Math.floor(rawLimit))
+      : defaultLimit;
+  return { page, limit };
+}
+
+function isValidChatImageUrl(url: unknown): url is string {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.length > 255 || /\s/.test(trimmed)) return false;
+  return (
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('/uploads/')
+  );
+}
+
+function handleAdminMutationError(
+  res: Response,
+  err: unknown,
+  fallbackMessage: string,
+  logLabel: string
+): void {
+  const code = (err as { code?: string })?.code;
+  if (code === 'P2003') {
+    sendError(
+      res,
+      'Không thể thực hiện thao tác vì dữ liệu đang được tham chiếu bởi đơn hàng hoặc mục khác',
+      409
+    );
+    return;
+  }
+  if (code === 'P2025') {
+    sendError(res, 'Không tìm thấy bản ghi cần thao tác', 404);
+    return;
+  }
+  if (code === 'P2002') {
+    sendError(res, 'Dữ liệu bị trùng lặp, vui lòng kiểm tra lại', 409);
+    return;
+  }
+  logger.error(logLabel, err);
+  sendError(res, fallbackMessage, 500);
+}
+
 // ─── THỐNG KÊ TỔNG QUAN ─────────────────────────────────────────────────────
 
 /**
@@ -27,7 +97,9 @@ router.use(verifyToken, checkRole('admin', 'cashier'));
  */
 router.get('/stats', async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const requestedYear = req.query.year ? parseInt(String(req.query.year)) : 2026;
+    const rawYear = req.query.year ? parseInt(String(req.query.year), 10) : 2026;
+    const requestedYear =
+      Number.isInteger(rawYear) && rawYear >= 2000 && rawYear <= 2100 ? rawYear : 2026;
     const [salesAnalytics, realCustomers, totalDishes] = await Promise.all([
       DailyDishSaleService.getDishSalesAnalytics({ year: requestedYear }),
       prisma.user.count({ where: { role: 'customer' } }),
@@ -112,7 +184,11 @@ router.get('/dashboard-analytics', async (req: AuthRequest, res: Response): Prom
   try {
     const requestedRange = req.query.range;
     if (requestedRange !== undefined && !isDashboardAnalyticsRange(requestedRange)) {
-      sendError(res, 'Khoảng thời gian không hợp lệ. Chỉ hỗ trợ 7d, 30d hoặc 12m', 400);
+      sendError(
+        res,
+        'Khoảng thời gian không hợp lệ. Chỉ hỗ trợ today, yesterday, 7d, 30d hoặc 12m',
+        400
+      );
       return;
     }
 
@@ -133,8 +209,7 @@ router.get('/dashboard-analytics', async (req: AuthRequest, res: Response): Prom
  */
 router.get('/orders', async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const page = parseInt(req.query.page as string) || 1;
-    const limit = parseInt(req.query.limit as string) || 20;
+    const { page, limit } = parsePagination(req.query as Record<string, unknown>, 20, 100);
     const status = req.query.status as string | undefined;
     const userId = req.query.userId as string | undefined;
     const phone = req.query.phone as string | undefined;
@@ -144,7 +219,12 @@ router.get('/orders', async (req: AuthRequest, res: Response): Promise<void> => 
 
     const baseWhereWithoutStatus: Record<string, any> = {};
     if (userId && userId !== 'null') {
-      baseWhereWithoutStatus.user_id = parseInt(userId);
+      const parsedUid = parsePositiveInt(userId);
+      if (!parsedUid) {
+        sendError(res, 'Mã người dùng không hợp lệ', 400);
+        return;
+      }
+      baseWhereWithoutStatus.user_id = parsedUid;
     } else if (phone) {
       baseWhereWithoutStatus.OR = [
         { customer_phone: phone },
@@ -313,8 +393,51 @@ router.get('/orders', async (req: AuthRequest, res: Response): Promise<void> => 
  */
 router.patch('/orders/:id/status', async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const orderId = parseInt(String(req.params.id));
-    const { order_status, discount_amount, shipping_fee, estimated_delivery_time } = req.body;
+    const orderId = parsePositiveInt(req.params.id);
+    if (!orderId) {
+      sendError(res, 'Mã đơn hàng không hợp lệ', 400);
+      return;
+    }
+
+    const { order_status, discount_amount, shipping_fee, estimated_delivery_time } = req.body || {};
+    if (typeof order_status !== 'string' || !VALID_ADMIN_ORDER_STATUSES.has(order_status)) {
+      sendError(res, 'Trạng thái đơn hàng không hợp lệ', 400);
+      return;
+    }
+
+    let parsedDiscount: number | undefined;
+    if (discount_amount !== undefined) {
+      const n = Number(discount_amount);
+      if (!Number.isFinite(n) || n < 0) {
+        sendError(res, 'Số tiền giảm giá không hợp lệ', 400);
+        return;
+      }
+      parsedDiscount = Math.round(n);
+    }
+
+    let parsedShipping: number | undefined;
+    if (shipping_fee !== undefined) {
+      const n = Number(shipping_fee);
+      if (!Number.isFinite(n) || n < 0) {
+        sendError(res, 'Phí giao hàng không hợp lệ', 400);
+        return;
+      }
+      parsedShipping = Math.round(n);
+    }
+
+    let parsedEta: Date | null | undefined;
+    if (estimated_delivery_time !== undefined) {
+      if (estimated_delivery_time === null || estimated_delivery_time === '') {
+        parsedEta = null;
+      } else {
+        const dt = new Date(estimated_delivery_time);
+        if (isNaN(dt.getTime())) {
+          sendError(res, 'Thời gian giao dự kiến không hợp lệ', 400);
+          return;
+        }
+        parsedEta = dt;
+      }
+    }
 
     const currentOrder = await prisma.order.findUnique({
       where: { order_id: orderId },
@@ -336,14 +459,20 @@ router.patch('/orders/:id/status', async (req: AuthRequest, res: Response): Prom
       return;
     }
 
+    if (currentOrder.order_status === 'cancelled' && order_status !== 'cancelled') {
+      sendError(res, 'Không thể chuyển đơn hàng đã hủy sang trạng thái khác', 400);
+      return;
+    }
+
     const now = new Date();
     const isPickup = currentOrder.order_type === 'pickup';
+    const statusChanged = order_status !== currentOrder.order_status;
     const updateData: Record<string, unknown> = { order_status };
 
     // Tự động cập nhật timestamp tương ứng và điền bù các mốc trung gian nếu nhảy bước
     if (order_status === 'confirmed') {
       updateData.confirmed_at = currentOrder.confirmed_at || now;
-      if (estimated_delivery_time === undefined && !isPickup && !currentOrder.estimated_delivery_time) {
+      if (parsedEta === undefined && !isPickup && !currentOrder.estimated_delivery_time) {
         updateData.estimated_delivery_time = new Date(now.getTime() + 30 * 60 * 1000);
       }
       if (isPickup && !currentOrder.pickup_time) {
@@ -358,7 +487,7 @@ router.patch('/orders/:id/status', async (req: AuthRequest, res: Response): Prom
       if (!currentOrder.confirmed_at) updateData.confirmed_at = now;
       if (!currentOrder.preparing_at) updateData.preparing_at = now;
       updateData.shipped_at = now;
-      if (!isPickup) {
+      if (!isPickup && parsedEta === undefined) {
         updateData.estimated_delivery_time = new Date(now.getTime() + 15 * 60 * 1000);
       }
     }
@@ -369,23 +498,23 @@ router.patch('/orders/:id/status', async (req: AuthRequest, res: Response): Prom
     }
     if (order_status === 'cancelled') updateData.cancelled_at = now;
 
-    if (discount_amount !== undefined) updateData.discount_amount = parseInt(String(discount_amount)) || 0;
-    if (shipping_fee !== undefined) {
-      updateData.shipping_fee = isPickup ? 0 : (parseInt(String(shipping_fee)) || 0);
+    if (parsedDiscount !== undefined) updateData.discount_amount = parsedDiscount;
+    if (parsedShipping !== undefined) {
+      updateData.shipping_fee = isPickup ? 0 : parsedShipping;
     }
-    if (estimated_delivery_time !== undefined) {
-      updateData.estimated_delivery_time = estimated_delivery_time ? new Date(estimated_delivery_time) : null;
+    if (parsedEta !== undefined) {
+      updateData.estimated_delivery_time = parsedEta;
     }
 
     // Nếu thay đổi discount hay shipping fee, tính lại total_order
-    if (discount_amount !== undefined || shipping_fee !== undefined) {
+    if (parsedDiscount !== undefined || parsedShipping !== undefined) {
       const total_price_dish = currentOrder.total_price_dish || 0;
       const finalDiscount =
-        discount_amount !== undefined ? (parseInt(String(discount_amount)) || 0) : (currentOrder.discount_amount || 0);
+        parsedDiscount !== undefined ? parsedDiscount : (currentOrder.discount_amount || 0);
       const finalShipping = isPickup
         ? 0
-        : shipping_fee !== undefined
-          ? parseInt(String(shipping_fee)) || 0
+        : parsedShipping !== undefined
+          ? parsedShipping
           : currentOrder.shipping_fee || 0;
       updateData.total_order = Math.max(0, total_price_dish + finalShipping - finalDiscount);
     }
@@ -397,29 +526,28 @@ router.patch('/orders/:id/status', async (req: AuthRequest, res: Response): Prom
 
     if (order_status === 'cancelled' && currentOrder.order_status !== 'cancelled') {
       DailyDishSaleService.recordOrderSales(orderId, -1).catch(() => {});
-    } else if (currentOrder.order_status === 'cancelled' && order_status !== 'cancelled') {
-      DailyDishSaleService.recordOrderSales(orderId, 1).catch(() => {});
     }
 
-    // Gửi email bất đồng bộ theo trạng thái mới
-    if (order_status === 'confirmed') {
-      sendOrderConfirmedEmail(orderId).catch((err: unknown) =>
-        logger.error(`Email xác nhận đơn ${orderId} thất bại:`, err)
-      );
-    } else if (order_status === 'shipped') {
-      sendDeliveringEmail(orderId).catch((err: unknown) =>
-        logger.error(`Email đang giao đơn ${orderId} thất bại:`, err)
-      );
-    } else if (order_status === 'completed') {
-      sendDeliveredEmail(orderId).catch((err: unknown) =>
-        logger.error(`Email giao thành công đơn ${orderId} thất bại:`, err)
-      );
+    // Chỉ gửi email bất đồng bộ khi trạng thái thực sự thay đổi (tránh spam email trùng lặp)
+    if (statusChanged) {
+      if (order_status === 'confirmed') {
+        sendOrderConfirmedEmail(orderId).catch((err: unknown) =>
+          logger.error(`Email xác nhận đơn ${orderId} thất bại:`, err)
+        );
+      } else if (order_status === 'shipped') {
+        sendDeliveringEmail(orderId).catch((err: unknown) =>
+          logger.error(`Email đang giao đơn ${orderId} thất bại:`, err)
+        );
+      } else if (order_status === 'completed') {
+        sendDeliveredEmail(orderId).catch((err: unknown) =>
+          logger.error(`Email giao thành công đơn ${orderId} thất bại:`, err)
+        );
+      }
     }
 
     sendSuccess(res, { data: order, message: 'Cập nhật trạng thái thành công' });
   } catch (err) {
-    logger.error('Admin update order error:', err);
-    sendError(res, 'Lỗi khi cập nhật đơn hàng', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi cập nhật đơn hàng', 'Admin update order error:');
   }
 });
 
@@ -444,7 +572,11 @@ function cleanAddressLine(addressLine: string | null): string {
  */
 router.get('/orders/:id', async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const orderId = parseInt(String(req.params.id));
+    const orderId = parsePositiveInt(req.params.id);
+    if (!orderId) {
+      sendError(res, 'Mã đơn hàng không hợp lệ', 400);
+      return;
+    }
     const order = await prisma.order.findUnique({
       where: { order_id: orderId },
       include: {
@@ -584,46 +716,59 @@ router.get('/categories', async (_req: AuthRequest, res: Response): Promise<void
 /**
  * POST /api/admin/categories
  */
-router.post('/categories', async (req: AuthRequest, res: Response): Promise<void> => {
+router.post('/categories', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const { category_name } = req.body;
+    const category_name = typeof req.body?.category_name === 'string' ? req.body.category_name.trim() : '';
+    if (!category_name) {
+      sendError(res, 'Tên danh mục không được để trống', 400);
+      return;
+    }
     const category = await prisma.category.create({ data: { category_name } });
     sendSuccess(res, { data: category, message: 'Tạo danh mục thành công' }, 201);
   } catch (err) {
-    logger.error('Admin create category error:', err);
-    sendError(res, 'Lỗi khi tạo danh mục', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi tạo danh mục', 'Admin create category error:');
   }
 });
 
 /**
  * PUT /api/admin/categories/:id
  */
-router.put('/categories/:id', async (req: AuthRequest, res: Response): Promise<void> => {
+router.put('/categories/:id', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const id = parseInt(String(req.params.id));
-    const { category_name } = req.body;
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      sendError(res, 'Mã danh mục không hợp lệ', 400);
+      return;
+    }
+    const category_name = typeof req.body?.category_name === 'string' ? req.body.category_name.trim() : '';
+    if (!category_name) {
+      sendError(res, 'Tên danh mục không được để trống', 400);
+      return;
+    }
     const category = await prisma.category.update({
       where: { category_id: id },
       data: { category_name },
     });
     sendSuccess(res, { data: category, message: 'Cập nhật danh mục thành công' });
   } catch (err) {
-    logger.error('Admin update category error:', err);
-    sendError(res, 'Lỗi khi cập nhật danh mục', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi cập nhật danh mục', 'Admin update category error:');
   }
 });
 
 /**
  * DELETE /api/admin/categories/:id
  */
-router.delete('/categories/:id', async (req: AuthRequest, res: Response): Promise<void> => {
+router.delete('/categories/:id', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const id = parseInt(String(req.params.id));
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      sendError(res, 'Mã danh mục không hợp lệ', 400);
+      return;
+    }
     await prisma.category.delete({ where: { category_id: id } });
     sendSuccess(res, { message: 'Xóa danh mục thành công' });
   } catch (err) {
-    logger.error('Admin delete category error:', err);
-    sendError(res, 'Lỗi khi xóa danh mục', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi xóa danh mục', 'Admin delete category error:');
   }
 });
 
@@ -656,48 +801,72 @@ router.get('/dishes', async (_req: AuthRequest, res: Response): Promise<void> =>
 /**
  * POST /api/admin/dishes
  */
-router.post('/dishes', async (req: AuthRequest, res: Response): Promise<void> => {
+router.post('/dishes', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const { dish_name, category_id, image, ingredient, dish_status, dish_type } = req.body;
+    const { dish_name, category_id, image, ingredient, dish_status, dish_type } = req.body || {};
+    const trimmedName = typeof dish_name === 'string' ? dish_name.trim() : '';
+    if (!trimmedName) {
+      sendError(res, 'Tên món ăn không được để trống', 400);
+      return;
+    }
     const dish = await prisma.dish.create({
-      data: { dish_name, category_id, image, ingredient, dish_status: dish_status ?? true, dish_type: dish_type || 'man' },
+      data: {
+        dish_name: trimmedName,
+        category_id,
+        image,
+        ingredient,
+        dish_status: dish_status ?? true,
+        dish_type: dish_type || 'man',
+      },
     });
     sendSuccess(res, { data: dish, message: 'Tạo món ăn thành công' }, 201);
   } catch (err) {
-    logger.error('Admin create dish error:', err);
-    sendError(res, 'Lỗi khi tạo món ăn', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi tạo món ăn', 'Admin create dish error:');
   }
 });
 
 /**
  * PUT /api/admin/dishes/:id
  */
-router.put('/dishes/:id', async (req: AuthRequest, res: Response): Promise<void> => {
+router.put('/dishes/:id', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const id = parseInt(String(req.params.id));
-    const { dish_name, category_id, image, ingredient, dish_status, dish_type } = req.body;
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      sendError(res, 'Mã món ăn không hợp lệ', 400);
+      return;
+    }
+    const { dish_name, category_id, image, ingredient, dish_status, dish_type } = req.body || {};
     const dish = await prisma.dish.update({
       where: { dish_id: id },
-      data: { dish_name, category_id, image, ingredient, dish_status, ...(dish_type !== undefined && { dish_type }) },
+      data: {
+        ...(dish_name !== undefined && { dish_name: String(dish_name).trim() }),
+        category_id,
+        image,
+        ingredient,
+        dish_status,
+        ...(dish_type !== undefined && { dish_type }),
+      },
     });
     sendSuccess(res, { data: dish, message: 'Cập nhật món ăn thành công' });
   } catch (err) {
-    logger.error('Admin update dish error:', err);
-    sendError(res, 'Lỗi khi cập nhật món ăn', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi cập nhật món ăn', 'Admin update dish error:');
   }
 });
 
 /**
  * DELETE /api/admin/dishes/:id
  */
-router.delete('/dishes/:id', async (req: AuthRequest, res: Response): Promise<void> => {
+router.delete('/dishes/:id', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const id = parseInt(String(req.params.id));
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      sendError(res, 'Mã món ăn không hợp lệ', 400);
+      return;
+    }
     await prisma.dish.delete({ where: { dish_id: id } });
     sendSuccess(res, { message: 'Xóa món ăn thành công' });
   } catch (err) {
-    logger.error('Admin delete dish error:', err);
-    sendError(res, 'Lỗi khi xóa món ăn', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi xóa món ăn', 'Admin delete dish error:');
   }
 });
 
@@ -705,22 +874,29 @@ router.delete('/dishes/:id', async (req: AuthRequest, res: Response): Promise<vo
  * PUT /api/admin/dish-prices/:id
  * Cập nhật biến thể giá (size, crust, giá)
  */
-router.put('/dish-prices/:id', async (req: AuthRequest, res: Response): Promise<void> => {
+router.put('/dish-prices/:id', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const id = String(req.params.id);
-    const { size_id, crust_id, dish_price } = req.body;
+    const id = String(req.params.id || '').trim();
+    if (!id) {
+      sendError(res, 'Mã biến thể không hợp lệ', 400);
+      return;
+    }
+    const { size_id, crust_id, dish_price } = req.body || {};
+    if (dish_price !== undefined && (!Number.isFinite(Number(dish_price)) || Number(dish_price) < 0)) {
+      sendError(res, 'Giá món không hợp lệ', 400);
+      return;
+    }
     const updated = await prisma.dishPrice.update({
       where: { dish_price_id: id },
       data: {
         ...(size_id !== undefined && { size_id }),
         ...(crust_id !== undefined && { crust_id }),
-        ...(dish_price !== undefined && { dish_price }),
+        ...(dish_price !== undefined && { dish_price: Math.round(Number(dish_price)) }),
       },
     });
     sendSuccess(res, { data: updated, message: 'Cập nhật biến thể thành công' });
   } catch (err) {
-    logger.error('Admin update dish-price error:', err);
-    sendError(res, 'Lỗi khi cập nhật biến thể', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi cập nhật biến thể', 'Admin update dish-price error:');
   }
 });
 
@@ -728,22 +904,26 @@ router.put('/dish-prices/:id', async (req: AuthRequest, res: Response): Promise<
  * POST /api/admin/dish-prices
  * Tạo biến thể giá mới cho món ăn
  */
-router.post('/dish-prices', async (req: AuthRequest, res: Response): Promise<void> => {
+router.post('/dish-prices', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const { dish_price_id, dish_id, size_id, crust_id, dish_price } = req.body;
+    const { dish_price_id, dish_id, size_id, crust_id, dish_price } = req.body || {};
+    const parsedPrice = Number(dish_price ?? 0);
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+      sendError(res, 'Giá món không hợp lệ', 400);
+      return;
+    }
     const created = await prisma.dishPrice.create({
       data: {
         dish_price_id,
         dish_id,
         size_id: size_id || null,
         crust_id: crust_id || null,
-        dish_price: dish_price || 0,
+        dish_price: Math.round(parsedPrice),
       },
     });
     sendSuccess(res, { data: created, message: 'Tạo biến thể thành công' }, 201);
   } catch (err) {
-    logger.error('Admin create dish-price error:', err);
-    sendError(res, 'Lỗi khi tạo biến thể', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi tạo biến thể', 'Admin create dish-price error:');
   }
 });
 
@@ -760,44 +940,53 @@ router.get('/sizes', async (_req: AuthRequest, res: Response): Promise<void> => 
 });
 
 // POST sizes
-router.post('/sizes', async (req: AuthRequest, res: Response): Promise<void> => {
+router.post('/sizes', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const { size_name, is_visible } = req.body;
+    const size_name = typeof req.body?.size_name === 'string' ? req.body.size_name.trim() : '';
+    if (!size_name) {
+      sendError(res, 'Tên kích cỡ không được để trống', 400);
+      return;
+    }
     const size = await prisma.size.create({
-      data: { size_name, is_visible: is_visible ?? true }
+      data: { size_name, is_visible: req.body?.is_visible ?? true }
     });
     sendSuccess(res, { data: size, message: 'Thêm kích cỡ thành công' }, 201);
   } catch (err) {
-    logger.error('Admin create size error:', err);
-    sendError(res, 'Lỗi khi thêm kích cỡ', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi thêm kích cỡ', 'Admin create size error:');
   }
 });
 
 // PUT sizes/:id
-router.put('/sizes/:id', async (req: AuthRequest, res: Response): Promise<void> => {
+router.put('/sizes/:id', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const id = parseInt(String(req.params.id));
-    const { size_name, is_visible } = req.body;
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      sendError(res, 'Mã kích cỡ không hợp lệ', 400);
+      return;
+    }
+    const { size_name, is_visible } = req.body || {};
     const size = await prisma.size.update({
       where: { size_id: id },
-      data: { size_name, is_visible },
+      data: { ...(size_name !== undefined && { size_name: String(size_name).trim() }), is_visible },
     });
     sendSuccess(res, { data: size, message: 'Cập nhật kích cỡ thành công' });
   } catch (err) {
-    logger.error('Admin update size error:', err);
-    sendError(res, 'Lỗi khi cập nhật kích cỡ', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi cập nhật kích cỡ', 'Admin update size error:');
   }
 });
 
 // DELETE sizes/:id
-router.delete('/sizes/:id', async (req: AuthRequest, res: Response): Promise<void> => {
+router.delete('/sizes/:id', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const id = parseInt(String(req.params.id));
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      sendError(res, 'Mã kích cỡ không hợp lệ', 400);
+      return;
+    }
     await prisma.size.delete({ where: { size_id: id } });
     sendSuccess(res, { message: 'Xóa kích cỡ thành công' });
   } catch (err) {
-    logger.error('Admin delete size error:', err);
-    sendError(res, 'Lỗi khi xóa kích cỡ', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi xóa kích cỡ', 'Admin delete size error:');
   }
 });
 
@@ -812,44 +1001,53 @@ router.get('/crusts', async (_req: AuthRequest, res: Response): Promise<void> =>
 });
 
 // POST crusts
-router.post('/crusts', async (req: AuthRequest, res: Response): Promise<void> => {
+router.post('/crusts', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const { crust_name, is_visible } = req.body;
+    const crust_name = typeof req.body?.crust_name === 'string' ? req.body.crust_name.trim() : '';
+    if (!crust_name) {
+      sendError(res, 'Tên đế bánh không được để trống', 400);
+      return;
+    }
     const crust = await prisma.crust.create({
-      data: { crust_name, is_visible: is_visible ?? true }
+      data: { crust_name, is_visible: req.body?.is_visible ?? true }
     });
     sendSuccess(res, { data: crust, message: 'Thêm đế bánh thành công' }, 201);
   } catch (err) {
-    logger.error('Admin create crust error:', err);
-    sendError(res, 'Lỗi khi thêm đế bánh', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi thêm đế bánh', 'Admin create crust error:');
   }
 });
 
 // PUT crusts/:id
-router.put('/crusts/:id', async (req: AuthRequest, res: Response): Promise<void> => {
+router.put('/crusts/:id', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const id = parseInt(String(req.params.id));
-    const { crust_name, is_visible } = req.body;
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      sendError(res, 'Mã đế bánh không hợp lệ', 400);
+      return;
+    }
+    const { crust_name, is_visible } = req.body || {};
     const crust = await prisma.crust.update({
       where: { crust_id: id },
-      data: { crust_name, is_visible },
+      data: { ...(crust_name !== undefined && { crust_name: String(crust_name).trim() }), is_visible },
     });
     sendSuccess(res, { data: crust, message: 'Cập nhật đế bánh thành công' });
   } catch (err) {
-    logger.error('Admin update crust error:', err);
-    sendError(res, 'Lỗi khi cập nhật đế bánh', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi cập nhật đế bánh', 'Admin update crust error:');
   }
 });
 
 // DELETE crusts/:id
-router.delete('/crusts/:id', async (req: AuthRequest, res: Response): Promise<void> => {
+router.delete('/crusts/:id', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const id = parseInt(String(req.params.id));
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      sendError(res, 'Mã đế bánh không hợp lệ', 400);
+      return;
+    }
     await prisma.crust.delete({ where: { crust_id: id } });
     sendSuccess(res, { message: 'Xóa đế bánh thành công' });
   } catch (err) {
-    logger.error('Admin delete crust error:', err);
-    sendError(res, 'Lỗi khi xóa đế bánh', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi xóa đế bánh', 'Admin delete crust error:');
   }
 });
 
@@ -867,13 +1065,23 @@ router.get('/toppings', async (_req: AuthRequest, res: Response): Promise<void> 
 });
 
 // POST toppings
-router.post('/toppings', async (req: AuthRequest, res: Response): Promise<void> => {
+router.post('/toppings', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const { topping_name, price_topping, is_for_pizza, is_for_spaghetti, size_id } = req.body;
+    const { topping_name, price_topping, is_for_pizza, is_for_spaghetti, size_id } = req.body || {};
+    const trimmedName = typeof topping_name === 'string' ? topping_name.trim() : '';
+    if (!trimmedName) {
+      sendError(res, 'Tên topping không được để trống', 400);
+      return;
+    }
+    const parsedPrice = Number(price_topping ?? 0);
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+      sendError(res, 'Giá topping không hợp lệ', 400);
+      return;
+    }
     const topping = await prisma.topping.create({
       data: {
-        topping_name,
-        price_topping: price_topping || 0,
+        topping_name: trimmedName,
+        price_topping: Math.round(parsedPrice),
         is_for_pizza: is_for_pizza ?? true,
         is_for_spaghetti: is_for_spaghetti ?? false,
         size_id: size_id || null,
@@ -881,21 +1089,29 @@ router.post('/toppings', async (req: AuthRequest, res: Response): Promise<void> 
     });
     sendSuccess(res, { data: topping, message: 'Thêm topping thành công' }, 201);
   } catch (err) {
-    logger.error('Admin create topping error:', err);
-    sendError(res, 'Lỗi khi thêm topping', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi thêm topping', 'Admin create topping error:');
   }
 });
 
 // PUT toppings/:id
-router.put('/toppings/:id', async (req: AuthRequest, res: Response): Promise<void> => {
+router.put('/toppings/:id', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const id = parseInt(String(req.params.id));
-    const { topping_name, price_topping, is_for_pizza, is_for_spaghetti, size_id } = req.body;
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      sendError(res, 'Mã topping không hợp lệ', 400);
+      return;
+    }
+    const { topping_name, price_topping, is_for_pizza, is_for_spaghetti, size_id } = req.body || {};
+    const parsedPrice = Number(price_topping ?? 0);
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+      sendError(res, 'Giá topping không hợp lệ', 400);
+      return;
+    }
     const topping = await prisma.topping.update({
       where: { topping_id: id },
       data: {
-        topping_name,
-        price_topping: price_topping || 0,
+        ...(topping_name !== undefined && { topping_name: String(topping_name).trim() }),
+        price_topping: Math.round(parsedPrice),
         is_for_pizza,
         is_for_spaghetti,
         size_id: size_id || null,
@@ -903,20 +1119,22 @@ router.put('/toppings/:id', async (req: AuthRequest, res: Response): Promise<voi
     });
     sendSuccess(res, { data: topping, message: 'Cập nhật topping thành công' });
   } catch (err) {
-    logger.error('Admin update topping error:', err);
-    sendError(res, 'Lỗi khi cập nhật topping', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi cập nhật topping', 'Admin update topping error:');
   }
 });
 
 // DELETE toppings/:id
-router.delete('/toppings/:id', async (req: AuthRequest, res: Response): Promise<void> => {
+router.delete('/toppings/:id', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const id = parseInt(String(req.params.id));
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      sendError(res, 'Mã topping không hợp lệ', 400);
+      return;
+    }
     await prisma.topping.delete({ where: { topping_id: id } });
     sendSuccess(res, { message: 'Xóa topping thành công' });
   } catch (err) {
-    logger.error('Admin delete topping error:', err);
-    sendError(res, 'Lỗi khi xóa topping', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi xóa topping', 'Admin delete topping error:');
   }
 });
 
@@ -948,9 +1166,19 @@ router.get('/combos', async (_req: AuthRequest, res: Response): Promise<void> =>
 /**
  * POST /api/admin/combos
  */
-router.post('/combos', async (req: AuthRequest, res: Response): Promise<void> => {
+router.post('/combos', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const { combo_name, combo_price, description, is_active, category_id, image_combo, groups } = req.body;
+    const { combo_name, combo_price, description, is_active, category_id, image_combo, groups } = req.body || {};
+    const trimmedComboName = typeof combo_name === 'string' ? combo_name.trim() : '';
+    const parsedComboPrice = Number(combo_price);
+    if (!trimmedComboName) {
+      sendError(res, 'Tên combo không được để trống', 400);
+      return;
+    }
+    if (!Number.isFinite(parsedComboPrice) || parsedComboPrice < 0) {
+      sendError(res, 'Giá combo không hợp lệ', 400);
+      return;
+    }
 
     // Đảm bảo sequence combo_id & combo_item_id luôn đồng bộ với MAX(id) kể cả sau khi import dữ liệu mẫu
     await prisma.$executeRawUnsafe(
@@ -963,8 +1191,8 @@ router.post('/combos', async (req: AuthRequest, res: Response): Promise<void> =>
     const combo = await prisma.$transaction(async (tx) => {
       const newCombo = await tx.combo.create({
         data: {
-          combo_name,
-          combo_price,
+          combo_name: trimmedComboName,
+          combo_price: Math.round(parsedComboPrice),
           description: description || null,
           is_active: is_active ?? true,
           category_id: category_id || null,
@@ -1005,25 +1233,38 @@ router.post('/combos', async (req: AuthRequest, res: Response): Promise<void> =>
     BasketAnalysisService.clearCache();
     sendSuccess(res, { data: combo, message: 'Tạo combo thành công' }, 201);
   } catch (err: any) {
-    logger.error('Admin create combo error:', err);
-    sendError(res, err.message || 'Lỗi khi tạo combo', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi tạo combo', 'Admin create combo error:');
   }
 });
 
 /**
  * PUT /api/admin/combos/:id
  */
-router.put('/combos/:id', async (req: AuthRequest, res: Response): Promise<void> => {
+router.put('/combos/:id', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const id = parseInt(String(req.params.id));
-    const { combo_name, combo_price, description, is_active, category_id, image_combo, groups } = req.body;
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      sendError(res, 'Mã combo không hợp lệ', 400);
+      return;
+    }
+    const { combo_name, combo_price, description, is_active, category_id, image_combo, groups } = req.body || {};
+    const trimmedComboName = typeof combo_name === 'string' ? combo_name.trim() : '';
+    const parsedComboPrice = Number(combo_price);
+    if (!trimmedComboName) {
+      sendError(res, 'Tên combo không được để trống', 400);
+      return;
+    }
+    if (!Number.isFinite(parsedComboPrice) || parsedComboPrice < 0) {
+      sendError(res, 'Giá combo không hợp lệ', 400);
+      return;
+    }
 
     const combo = await prisma.$transaction(async (tx) => {
       const updated = await tx.combo.update({
         where: { combo_id: id },
         data: {
-          combo_name,
-          combo_price,
+          combo_name: trimmedComboName,
+          combo_price: Math.round(parsedComboPrice),
           description: description || null,
           is_active: is_active ?? true,
           category_id: category_id || null,
@@ -1068,23 +1309,25 @@ router.put('/combos/:id', async (req: AuthRequest, res: Response): Promise<void>
     BasketAnalysisService.clearCache();
     sendSuccess(res, { data: combo, message: 'Cập nhật combo thành công' });
   } catch (err: any) {
-    logger.error('Admin update combo error:', err);
-    sendError(res, err.message || 'Lỗi khi cập nhật combo', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi cập nhật combo', 'Admin update combo error:');
   }
 });
 
 /**
  * DELETE /api/admin/combos/:id
  */
-router.delete('/combos/:id', async (req: AuthRequest, res: Response): Promise<void> => {
+router.delete('/combos/:id', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const id = parseInt(String(req.params.id));
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      sendError(res, 'Mã combo không hợp lệ', 400);
+      return;
+    }
     await prisma.combo.delete({ where: { combo_id: id } });
     BasketAnalysisService.clearCache();
     sendSuccess(res, { message: 'Xóa combo thành công' });
   } catch (err) {
-    logger.error('Admin delete combo error:', err);
-    sendError(res, 'Lỗi khi xóa combo', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi xóa combo', 'Admin delete combo error:');
   }
 });
 
@@ -1100,16 +1343,18 @@ router.get('/stores', async (_req: AuthRequest, res: Response): Promise<void> =>
 });
 
 // POST stores
-router.post('/stores', async (req: AuthRequest, res: Response): Promise<void> => {
+router.post('/stores', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const { store_name, address, hotline, latitude, longitude, is_active } = req.body;
-    if (!store_name || !store_name.trim()) {
+    const { store_name, address, hotline, latitude, longitude, is_active } = req.body || {};
+    if (!store_name || !String(store_name).trim()) {
       sendError(res, 'Tên chi nhánh không được để trống', 400);
       return;
     }
     // Validate coordinates if provided (must be within Vietnam bounds)
-    const lat = latitude != null ? parseFloat(latitude) : null;
-    const lon = longitude != null ? parseFloat(longitude) : null;
+    const hasLat = latitude != null && String(latitude).trim() !== '';
+    const hasLon = longitude != null && String(longitude).trim() !== '';
+    const lat = hasLat ? parseFloat(String(latitude)) : null;
+    const lon = hasLon ? parseFloat(String(longitude)) : null;
     if (lat != null && (isNaN(lat) || lat < 8 || lat > 24)) {
       sendError(res, 'Vĩ độ (latitude) không hợp lệ. Phải nằm trong khoảng 8-24 cho Việt Nam.', 400);
       return;
@@ -1120,9 +1365,9 @@ router.post('/stores', async (req: AuthRequest, res: Response): Promise<void> =>
     }
     const store = await prisma.store.create({
       data: {
-        store_name: store_name.trim(),
-        address: address?.trim() || null,
-        hotline: hotline?.trim() || null,
+        store_name: String(store_name).trim(),
+        address: address ? String(address).trim() : null,
+        hotline: hotline ? String(hotline).trim() : null,
         latitude: lat,
         longitude: lon,
         is_active: is_active ?? true,
@@ -1132,23 +1377,28 @@ router.post('/stores', async (req: AuthRequest, res: Response): Promise<void> =>
     const warning = (lat == null || lon == null) ? ' [Cảnh báo] Thiếu tọa độ GPS - chức năng tính phí giao hàng sẽ không hoạt động cho chi nhánh này.' : '';
     sendSuccess(res, { data: store, message: 'Thêm chi nhánh thành công' + warning }, 201);
   } catch (err) {
-    logger.error('Admin create store error:', err);
-    sendError(res, 'Lỗi khi thêm chi nhánh', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi thêm chi nhánh', 'Admin create store error:');
   }
 });
 
 // PUT stores/:id
-router.put('/stores/:id', async (req: AuthRequest, res: Response): Promise<void> => {
+router.put('/stores/:id', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const id = parseInt(String(req.params.id));
-    const { store_name, address, hotline, latitude, longitude, is_active } = req.body;
-    if (!store_name || !store_name.trim()) {
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      sendError(res, 'Mã chi nhánh không hợp lệ', 400);
+      return;
+    }
+    const { store_name, address, hotline, latitude, longitude, is_active } = req.body || {};
+    if (!store_name || !String(store_name).trim()) {
       sendError(res, 'Tên chi nhánh không được để trống', 400);
       return;
     }
     // Validate coordinates if provided (must be within Vietnam bounds)
-    const lat = latitude != null ? parseFloat(latitude) : null;
-    const lon = longitude != null ? parseFloat(longitude) : null;
+    const hasLat = latitude != null && String(latitude).trim() !== '';
+    const hasLon = longitude != null && String(longitude).trim() !== '';
+    const lat = hasLat ? parseFloat(String(latitude)) : null;
+    const lon = hasLon ? parseFloat(String(longitude)) : null;
     if (lat != null && (isNaN(lat) || lat < 8 || lat > 24)) {
       sendError(res, 'Vĩ độ (latitude) không hợp lệ. Phải nằm trong khoảng 8-24 cho Việt Nam.', 400);
       return;
@@ -1160,9 +1410,9 @@ router.put('/stores/:id', async (req: AuthRequest, res: Response): Promise<void>
     const store = await prisma.store.update({
       where: { store_id: id },
       data: {
-        store_name: store_name.trim(),
-        address: address?.trim() || null,
-        hotline: hotline?.trim() || null,
+        store_name: String(store_name).trim(),
+        address: address ? String(address).trim() : null,
+        hotline: hotline ? String(hotline).trim() : null,
         latitude: lat,
         longitude: lon,
         is_active,
@@ -1171,20 +1421,22 @@ router.put('/stores/:id', async (req: AuthRequest, res: Response): Promise<void>
     const warning = (lat == null || lon == null) ? ' [Cảnh báo] Thiếu tọa độ GPS - chức năng tính phí giao hàng sẽ không hoạt động cho chi nhánh này.' : '';
     sendSuccess(res, { data: store, message: 'Cập nhật chi nhánh thành công' + warning });
   } catch (err) {
-    logger.error('Admin update store error:', err);
-    sendError(res, 'Lỗi khi cập nhật chi nhánh', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi cập nhật chi nhánh', 'Admin update store error:');
   }
 });
 
 // DELETE stores/:id
-router.delete('/stores/:id', async (req: AuthRequest, res: Response): Promise<void> => {
+router.delete('/stores/:id', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const id = parseInt(String(req.params.id));
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      sendError(res, 'Mã chi nhánh không hợp lệ', 400);
+      return;
+    }
     await prisma.store.delete({ where: { store_id: id } });
     sendSuccess(res, { message: 'Xóa chi nhánh thành công' });
   } catch (err) {
-    logger.error('Admin delete store error:', err);
-    sendError(res, 'Lỗi khi xóa chi nhánh', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi xóa chi nhánh', 'Admin delete store error:');
   }
 });
 
@@ -1192,8 +1444,7 @@ router.delete('/stores/:id', async (req: AuthRequest, res: Response): Promise<vo
 
 router.get('/customers', async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const page = parseInt(req.query.page as string) || 1;
-    const limit = parseInt(req.query.limit as string) || 20;
+    const { page, limit } = parsePagination(req.query as Record<string, unknown>, 20, 100);
 
     const [registeredCustomers, guestOrders] = await Promise.all([
       prisma.user.findMany({
@@ -1279,12 +1530,70 @@ router.get('/customers', async (req: AuthRequest, res: Response): Promise<void> 
   }
 });
 
+/**
+ * PATCH /api/admin/customers/:id/status
+ * Tạm khóa hoặc mở khóa tài khoản khách hàng (không xóa cứng để bảo toàn lịch sử đơn hàng)
+ */
+router.patch('/customers/:id/status', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      sendError(res, 'Mã khách hàng không hợp lệ', 400);
+      return;
+    }
+
+    if (typeof req.body?.user_status !== 'boolean') {
+      sendError(res, 'Trạng thái user_status phải là kiểu boolean', 400);
+      return;
+    }
+
+    const nextStatus: boolean = req.body.user_status;
+
+    const existing = await prisma.user.findUnique({
+      where: { user_id: id },
+      select: { user_id: true, username: true, email: true, role: true, user_status: true },
+    });
+
+    if (!existing) {
+      sendError(res, 'Không tìm thấy tài khoản khách hàng', 404);
+      return;
+    }
+
+    if (existing.role !== 'customer') {
+      sendError(res, 'Không thể thay đổi trạng thái tài khoản quản trị tại mục này', 403);
+      return;
+    }
+
+    const updated = await prisma.user.update({
+      where: { user_id: id },
+      data: { user_status: nextStatus },
+      select: {
+        user_id: true,
+        username: true,
+        email: true,
+        user_status: true,
+      },
+    });
+
+    logger.info(
+      `Admin #${req.user?.user_id} ${nextStatus ? 'mở khóa' : 'tạm khóa'} tài khoản khách hàng #${id} (${existing.email || existing.username})`
+    );
+
+    sendSuccess(res, {
+      data: updated,
+      message: nextStatus ? 'Đã mở khóa tài khoản khách hàng' : 'Đã tạm khóa tài khoản khách hàng',
+    });
+  } catch (err) {
+    logger.error('Admin update customer status error:', err);
+    sendError(res, 'Lỗi khi cập nhật trạng thái tài khoản khách hàng', 500);
+  }
+});
+
 // ─── QUẢN LÝ ĐÁNH GIÁ ───────────────────────────────────────────────────────
 
 router.get('/reviews', async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const page = parseInt(req.query.page as string) || 1;
-    const limit = parseInt(req.query.limit as string) || 20;
+    const { page, limit } = parsePagination(req.query as Record<string, unknown>, 20, 100);
 
     const [reviews, total] = await Promise.all([
       prisma.shopReview.findMany({
@@ -1314,13 +1623,17 @@ router.get('/reviews', async (req: AuthRequest, res: Response): Promise<void> =>
  */
 router.patch('/reviews/:id', async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const id = parseInt(String(req.params.id));
-    const { is_visible, shop_reply } = req.body;
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      sendError(res, 'Mã đánh giá không hợp lệ', 400);
+      return;
+    }
+    const { is_visible, shop_reply } = req.body || {};
 
     const updateData: Record<string, any> = {};
     if (is_visible !== undefined) updateData.is_visible = Boolean(is_visible);
     if (shop_reply !== undefined) {
-      updateData.shop_reply = shop_reply;
+      updateData.shop_reply = shop_reply === null ? null : String(shop_reply);
     }
 
     const updated = await prisma.shopReview.update({
@@ -1330,8 +1643,7 @@ router.patch('/reviews/:id', async (req: AuthRequest, res: Response): Promise<vo
 
     sendSuccess(res, { data: updated, message: 'Cập nhật đánh giá thành công' });
   } catch (err) {
-    logger.error('Admin update review error:', err);
-    sendError(res, 'Lỗi khi cập nhật đánh giá', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi cập nhật đánh giá', 'Admin update review error:');
   }
 });
 
@@ -1339,16 +1651,19 @@ router.patch('/reviews/:id', async (req: AuthRequest, res: Response): Promise<vo
  * DELETE /api/admin/reviews/:id
  * Xóa hoàn toàn đánh giá khỏi hệ thống
  */
-router.delete('/reviews/:id', async (req: AuthRequest, res: Response): Promise<void> => {
+router.delete('/reviews/:id', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const id = parseInt(String(req.params.id));
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      sendError(res, 'Mã đánh giá không hợp lệ', 400);
+      return;
+    }
     await prisma.shopReview.delete({
       where: { review_id: id },
     });
     sendSuccess(res, { message: 'Xóa đánh giá thành công' });
   } catch (err) {
-    logger.error('Admin delete review error:', err);
-    sendError(res, 'Lỗi khi xóa đánh giá', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi xóa đánh giá', 'Admin delete review error:');
   }
 });
 
@@ -1485,16 +1800,36 @@ router.get('/chat/rooms/:roomId/messages', async (req: AuthRequest, res: Respons
  */
 router.post('/chat/rooms/:roomId/messages', async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const roomId = parseInt(String(req.params.roomId));
-    const { message_text, image_urls } = req.body;
+    const roomId = parsePositiveInt(req.params.roomId);
+    const { message_text, image_urls } = req.body || {};
     const adminUser = req.user; // Lấy thông tin admin đăng nhập từ middleware
 
-    if (isNaN(roomId)) {
+    if (!roomId) {
       sendError(res, 'Mã phòng không hợp lệ', 400);
       return;
     }
 
-    if (!message_text && (!image_urls || image_urls.length === 0)) {
+    const trimmedText = typeof message_text === 'string' ? message_text.trim() : '';
+    let sanitizedImages: string[] = [];
+    if (image_urls !== undefined) {
+      if (!Array.isArray(image_urls)) {
+        sendError(res, 'Danh sách hình ảnh không hợp lệ', 400);
+        return;
+      }
+      if (image_urls.length > 5) {
+        sendError(res, 'Chỉ được gửi tối đa 5 hình ảnh mỗi tin nhắn', 400);
+        return;
+      }
+      for (const url of image_urls) {
+        if (!isValidChatImageUrl(url)) {
+          sendError(res, 'Đường dẫn hình ảnh không hợp lệ', 400);
+          return;
+        }
+        sanitizedImages.push(url.trim());
+      }
+    }
+
+    if (!trimmedText && sanitizedImages.length === 0) {
       sendError(res, 'Tin nhắn hoặc hình ảnh là bắt buộc', 400);
       return;
     }
@@ -1517,13 +1852,13 @@ router.post('/chat/rooms/:roomId/messages', async (req: AuthRequest, res: Respon
           room_id: roomId,
           sender_type: 'admin',
           sender_id: adminUser?.user_id || null,
-          message_text: message_text || '',
+          message_text: trimmedText,
           is_read: true, // Tin nhắn admin tự động xem như đã đọc
         },
       });
 
-      if (image_urls && Array.isArray(image_urls) && image_urls.length > 0) {
-        for (const url of image_urls) {
+      if (sanitizedImages.length > 0) {
+        for (const url of sanitizedImages) {
           await tx.messageImage.create({
             data: {
               message_id: newMsg.message_id,
@@ -1588,8 +1923,7 @@ router.patch('/chat/rooms/:roomId/status', async (req: AuthRequest, res: Respons
 
     sendSuccess(res, { data: updatedRoom, message: 'Cập nhật trạng thái phòng thành công' });
   } catch (err) {
-    logger.error('Admin update room status error:', err);
-    sendError(res, 'Lỗi khi cập nhật trạng thái phòng', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi cập nhật trạng thái phòng', 'Admin update room status error:');
   }
 });
 
@@ -1627,9 +1961,9 @@ router.patch('/chat/rooms/:roomId/read', async (req: AuthRequest, res: Response)
  * DELETE /api/admin/chat/rooms/:roomId
  * Xóa cuộc hội thoại (tự động cascade xóa tin nhắn và ảnh tin nhắn nhờ DB onDelete Cascade)
  */
-router.delete('/chat/rooms/:roomId', async (req: AuthRequest, res: Response): Promise<void> => {
-  const roomId = parseInt(String(req.params.roomId));
-  if (isNaN(roomId)) {
+router.delete('/chat/rooms/:roomId', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
+  const roomId = parsePositiveInt(req.params.roomId);
+  if (!roomId) {
     sendError(res, 'Mã phòng không hợp lệ', 400);
     return;
   }
@@ -1641,8 +1975,7 @@ router.delete('/chat/rooms/:roomId', async (req: AuthRequest, res: Response): Pr
 
     sendSuccess(res, { message: 'Xóa cuộc hội thoại thành công' });
   } catch (err) {
-    logger.error('Admin delete chat room error:', err);
-    sendError(res, 'Lỗi khi xóa cuộc hội thoại', 500);
+    handleAdminMutationError(res, err, 'Lỗi khi xóa cuộc hội thoại', 'Admin delete chat room error:');
   }
 });
 
@@ -1699,8 +2032,7 @@ router.get('/recommendations/stats', async (_req: AuthRequest, res: Response): P
  */
 router.get('/dish-pairings', async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const page = req.query.page ? Math.max(1, Number(req.query.page)) : 1;
-    const limit = req.query.limit ? Math.max(1, Number(req.query.limit)) : 10;
+    const { page, limit } = parsePagination(req.query as Record<string, unknown>, 10, 100);
     const skip = (page - 1) * limit;
     const search = req.query.search ? String(req.query.search) : '';
 
@@ -1765,20 +2097,28 @@ router.get('/dish-pairings', async (req: AuthRequest, res: Response): Promise<vo
  * Tạo nhóm kết hợp mới
  * Body: { reason: string, dish_ids: number[] }
  */
-router.post('/dish-pairings', async (req: AuthRequest, res: Response): Promise<void> => {
+router.post('/dish-pairings', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const { reason, dish_ids } = req.body;
+    const { reason, dish_ids } = req.body || {};
 
-    if (!dish_ids || !Array.isArray(dish_ids) || dish_ids.length < 2) {
+    if (!dish_ids || !Array.isArray(dish_ids)) {
       sendError(res, 'Cần ít nhất 2 món ăn để tạo nhóm kết hợp', 400);
+      return;
+    }
+
+    const uniqueDishIds = Array.from(
+      new Set(dish_ids.map((id: unknown) => parsePositiveInt(id)).filter((id): id is number => id !== null))
+    );
+    if (uniqueDishIds.length < 2) {
+      sendError(res, 'Cần ít nhất 2 món ăn hợp lệ khác nhau để tạo nhóm kết hợp', 400);
       return;
     }
 
     const pairing = await prisma.dishPairing.create({
       data: {
-        reason: reason || null,
+        reason: typeof reason === 'string' && reason.trim() ? reason.trim() : null,
         items: {
-          create: dish_ids.map((id: number) => ({ dish_id: id }))
+          create: uniqueDishIds.map((id) => ({ dish_id: id }))
         }
       },
       include: {
@@ -1793,8 +2133,7 @@ router.post('/dish-pairings', async (req: AuthRequest, res: Response): Promise<v
     BasketAnalysisService.clearCache();
     sendSuccess(res, { data: pairing, message: 'Tạo nhóm kết hợp thành công' });
   } catch (err) {
-    logger.error('Admin create dish-pairing error:', err);
-    sendError(res, 'Lỗi tạo nhóm kết hợp', 500);
+    handleAdminMutationError(res, err, 'Lỗi tạo nhóm kết hợp', 'Admin create dish-pairing error:');
   }
 });
 
@@ -1803,48 +2142,63 @@ router.post('/dish-pairings', async (req: AuthRequest, res: Response): Promise<v
  * Cập nhật nhóm kết hợp
  * Body: { reason: string, dish_ids: number[] }
  */
-router.put('/dish-pairings/:id', async (req: AuthRequest, res: Response): Promise<void> => {
+router.put('/dish-pairings/:id', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const pairingId = Number(req.params.id);
-    if (isNaN(pairingId)) {
+    const pairingId = parsePositiveInt(req.params.id);
+    if (!pairingId) {
       sendError(res, 'ID nhóm kết hợp không hợp lệ', 400);
       return;
     }
 
-    const { reason, dish_ids } = req.body;
-
-    if (!dish_ids || !Array.isArray(dish_ids) || dish_ids.length < 2) {
+    const { reason, dish_ids } = req.body || {};
+    if (!dish_ids || !Array.isArray(dish_ids)) {
       sendError(res, 'Cần ít nhất 2 món ăn để cập nhật nhóm kết hợp', 400);
       return;
     }
 
-    // Xóa các item cũ và tạo lại
-    await prisma.dishPairingItem.deleteMany({
-      where: { pairing_id: pairingId }
-    });
+    const uniqueDishIds = Array.from(
+      new Set(dish_ids.map((id: unknown) => parsePositiveInt(id)).filter((id): id is number => id !== null))
+    );
+    if (uniqueDishIds.length < 2) {
+      sendError(res, 'Cần ít nhất 2 món ăn hợp lệ khác nhau để cập nhật nhóm kết hợp', 400);
+      return;
+    }
 
-    const pairing = await prisma.dishPairing.update({
-      where: { pairing_id: pairingId },
-      data: {
-        reason: reason || null,
-        items: {
-          create: dish_ids.map((id: number) => ({ dish_id: id }))
-        }
-      },
-      include: {
-        items: {
-          include: {
-            dish: { include: { category: true } }
+    // Thực hiện nguyên tử trong $transaction để không mất dữ liệu cũ nếu cập nhật lỗi
+    const pairing = await prisma.$transaction(async (tx) => {
+      const existing = await tx.dishPairing.findUnique({ where: { pairing_id: pairingId } });
+      if (!existing) {
+        const notFoundErr = new Error('NOT_FOUND') as Error & { code?: string };
+        notFoundErr.code = 'P2025';
+        throw notFoundErr;
+      }
+
+      await tx.dishPairingItem.deleteMany({
+        where: { pairing_id: pairingId }
+      });
+
+      return tx.dishPairing.update({
+        where: { pairing_id: pairingId },
+        data: {
+          reason: typeof reason === 'string' && reason.trim() ? reason.trim() : null,
+          items: {
+            create: uniqueDishIds.map((id) => ({ dish_id: id }))
+          }
+        },
+        include: {
+          items: {
+            include: {
+              dish: { include: { category: true } }
+            }
           }
         }
-      }
+      });
     });
 
     BasketAnalysisService.clearCache();
     sendSuccess(res, { data: pairing, message: 'Cập nhật nhóm kết hợp thành công' });
   } catch (err) {
-    logger.error('Admin update dish-pairing error:', err);
-    sendError(res, 'Lỗi cập nhật nhóm kết hợp', 500);
+    handleAdminMutationError(res, err, 'Lỗi cập nhật nhóm kết hợp', 'Admin update dish-pairing error:');
   }
 });
 
@@ -1852,10 +2206,10 @@ router.put('/dish-pairings/:id', async (req: AuthRequest, res: Response): Promis
  * DELETE /api/admin/dish-pairings/:id
  * Xóa nhóm kết hợp
  */
-router.delete('/dish-pairings/:id', async (req: AuthRequest, res: Response): Promise<void> => {
+router.delete('/dish-pairings/:id', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const pairingId = Number(req.params.id);
-    if (isNaN(pairingId)) {
+    const pairingId = parsePositiveInt(req.params.id);
+    if (!pairingId) {
       sendError(res, 'ID nhóm kết hợp không hợp lệ', 400);
       return;
     }
@@ -1867,8 +2221,7 @@ router.delete('/dish-pairings/:id', async (req: AuthRequest, res: Response): Pro
     BasketAnalysisService.clearCache();
     sendSuccess(res, { message: 'Xóa nhóm kết hợp thành công' });
   } catch (err) {
-    logger.error('Admin delete dish-pairing error:', err);
-    sendError(res, 'Lỗi xóa nhóm kết hợp', 500);
+    handleAdminMutationError(res, err, 'Lỗi xóa nhóm kết hợp', 'Admin delete dish-pairing error:');
   }
 });
 
@@ -1933,11 +2286,10 @@ router.get('/dish-sales/analytics', async (req: AuthRequest, res: Response): Pro
  */
 router.get('/dish-sales/daily', async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const dishId = req.query.dishId ? parseInt(String(req.query.dishId)) : undefined;
+    const dishId = req.query.dishId ? parsePositiveInt(req.query.dishId) ?? undefined : undefined;
     const startDate = req.query.startDate ? String(req.query.startDate) : undefined;
     const endDate = req.query.endDate ? String(req.query.endDate) : undefined;
-    const page = req.query.page ? parseInt(String(req.query.page)) : 1;
-    const limit = req.query.limit ? parseInt(String(req.query.limit)) : 25;
+    const { page, limit } = parsePagination(req.query as Record<string, unknown>, 25, 100);
 
     const data = await DailyDishSaleService.getDailyDishSaleRecords({
       dishId,
@@ -1964,7 +2316,7 @@ let dishSalesRefreshPromise: Promise<{
  * Làm mới & đồng bộ dữ liệu bán hàng vào bảng daily_dish_sale.
  * Mặc định chạy đồng bộ nhanh (chống timeout/OOM); chỉ xóa & tạo lại 52k đơn mô phỏng khi chưa có dữ liệu hoặc truyền forceReseed=true.
  */
-router.post('/dish-sales/seed', async (req: AuthRequest, res: Response): Promise<void> => {
+router.post('/dish-sales/seed', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const forceReseed = req.body?.forceReseed === true;
 
@@ -2036,15 +2388,18 @@ router.get('/basket-analysis', async (req: AuthRequest, res: Response): Promise<
  * Duyệt 1 luật kết hợp Apriori thành Gợi ý ăn kèm (dish_pairings) hiển thị bên trang Khách hàng
  * Body: { dish_ids: number[], reason?: string }
  */
-router.post('/basket-analysis/approve-pairing', async (req: AuthRequest, res: Response): Promise<void> => {
+router.post('/basket-analysis/approve-pairing', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const { dish_ids, reason } = req.body || {};
-    if (!Array.isArray(dish_ids) || dish_ids.length < 2) {
-      sendError(res, 'Cần ít nhất 2 món ăn để duyệt gợi ý kết hợp', 400);
+    const validIds = Array.isArray(dish_ids)
+      ? Array.from(new Set(dish_ids.map((id: unknown) => parsePositiveInt(id)).filter((id): id is number => id !== null)))
+      : [];
+    if (validIds.length < 2) {
+      sendError(res, 'Cần ít nhất 2 món ăn hợp lệ để duyệt gợi ý kết hợp', 400);
       return;
     }
     const result = await BasketAnalysisService.approveRuleAsPairing({
-      dishIds: dish_ids.map(Number),
+      dishIds: validIds,
       reason: typeof reason === 'string' ? reason : undefined,
     });
     sendSuccess(res, {
@@ -2064,7 +2419,7 @@ router.post('/basket-analysis/approve-pairing', async (req: AuthRequest, res: Re
  * Duyệt nhanh Top N quy tắc Apriori chuẩn (Lift > 1, khác danh mục) sang bảng dish_pairings
  * Body: { year?: number, limit?: number }
  */
-router.post('/basket-analysis/approve-top', async (req: AuthRequest, res: Response): Promise<void> => {
+router.post('/basket-analysis/approve-top', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const { year, limit } = req.body || {};
     const parsedYear = year ? Number(year) : undefined;
@@ -2129,15 +2484,23 @@ router.get('/basket-analysis/dish-companions', async (req: AuthRequest, res: Res
  * POST /api/admin/basket-analysis/dish-companions
  * Phần 2: Lưu danh sách món gợi ý đã chọn cho món đang phân tích vào dish_pairings
  */
-router.post('/basket-analysis/dish-companions', async (req: AuthRequest, res: Response): Promise<void> => {
+router.post('/basket-analysis/dish-companions', requireAdmin, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const { anchor_dish_id, companion_dish_ids } = req.body || {};
-    const anchorDishId = Number(anchor_dish_id);
-    if (!anchorDishId || isNaN(anchorDishId)) {
+    const anchorDishId = parsePositiveInt(anchor_dish_id);
+    if (!anchorDishId) {
       sendError(res, 'Vui lòng chọn món ăn cần lưu gợi ý', 400);
       return;
     }
-    const companionDishIds = Array.isArray(companion_dish_ids) ? companion_dish_ids.map(Number) : [];
+    const companionDishIds = Array.isArray(companion_dish_ids)
+      ? Array.from(
+          new Set(
+            companion_dish_ids
+              .map((id: unknown) => parsePositiveInt(id))
+              .filter((id): id is number => id !== null && id !== anchorDishId)
+          )
+        )
+      : [];
     const result = await BasketAnalysisService.saveDishCompanionList({
       anchorDishId,
       companionDishIds,

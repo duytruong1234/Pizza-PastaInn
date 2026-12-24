@@ -152,7 +152,7 @@ export default function ReviewsPage() {
           }
         }
       } catch (error) {
-        console.error('Error checking order eligibility:', error);
+        console.warn('Error checking order eligibility:', error);
       } finally {
         setOrderCheckLoading(false);
       }
@@ -213,7 +213,7 @@ export default function ReviewsPage() {
         }
       }
     } catch (error) {
-      console.error('Error fetching reviews:', error);
+      console.warn('Error fetching reviews:', error);
     } finally {
       setReviewsLoading(false);
     }

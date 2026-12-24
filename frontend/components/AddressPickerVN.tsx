@@ -66,8 +66,8 @@ export default function AddressPickerVN({
   useEffect(() => {
     setLoadingProvinces(true);
     fetch(`${API_BASE}/p/`)
-      .then((res) => res.json())
-      .then((data: Province[]) => setProvinces(data))
+      .then((res) => (res.ok ? res.json() : []))
+      .then((data: unknown) => setProvinces(Array.isArray(data) ? (data as Province[]) : []))
       .catch(() => setProvinces([]))
       .finally(() => setLoadingProvinces(false));
   }, []);
@@ -83,7 +83,7 @@ export default function AddressPickerVN({
     setWards([]);
     setSelectedWard("");
     fetch(`${API_BASE}/w/?province=${selectedProvince}`)
-      .then((res) => res.json())
+      .then((res) => (res.ok ? res.json() : []))
       .then((data) => {
         const wsList: Ward[] = [];
         if (data && Array.isArray(data)) {
@@ -186,7 +186,7 @@ export default function AddressPickerVN({
         if (detail) setAddressDetail(detail);
 
         fetch(`${API_BASE}/w/?province=${provinceMatch.code}`)
-          .then((r) => r.json())
+          .then((r) => (r.ok ? r.json() : []))
           .then((data) => {
             const wsList: Ward[] = [];
             if (data && Array.isArray(data)) {

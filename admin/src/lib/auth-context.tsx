@@ -63,11 +63,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Verify token bằng cách gọi API /auth/me
     try {
       const freshUser = await getMe();
-      if (freshUser) {
+      const hasStaffRole =
+        freshUser && (freshUser.role === "admin" || freshUser.role === "cashier");
+      if (hasStaffRole) {
         setUser(freshUser);
         localStorage.setItem("admin_user", JSON.stringify(freshUser));
       } else {
-        // Chỉ xóa phiên khi server xác nhận 401/403 (token hết hạn/không hợp lệ)
+        // Xóa phiên khi server xác nhận 401/403 hoặc tài khoản không có quyền quản trị/thu ngân
         setUser(null);
         localStorage.removeItem("admin_token");
         localStorage.removeItem("admin_user");

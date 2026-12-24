@@ -10,14 +10,15 @@ export async function autoCompleteOldOrders() {
     // Trừ đi 7 giờ để chuyển lại về giờ UTC tương ứng với đầu ngày hôm nay VN (00:00:00 UTC+7)
     const startOfTodayInUTC = new Date(vnTime.getTime() - 7 * 60 * 60 * 1000);
 
-    // Tìm và cập nhật tất cả đơn hàng chưa hoàn thành/hủy được tạo trước đầu ngày hôm nay (giờ VN)
+    // Chỉ tự động hoàn thành các đơn hàng cũ đã được xác nhận/đang chế biến/đang giao
+    // KHÔNG tự động hoàn thành đơn 'pending' (chưa xác nhận / đơn VietQR bỏ dở chưa thanh toán)
     const result = await prisma.order.updateMany({
       where: {
         created_at: {
           lt: startOfTodayInUTC,
         },
         order_status: {
-          notIn: ['completed', 'cancelled'],
+          in: ['confirmed', 'preparing', 'shipped', 'delivering', 'arrived'],
         },
       },
       data: {

@@ -784,8 +784,9 @@ export default function ProfilePage() {
         setProfileMessage({ type: 'error', text: json.message || 'Không thể cập nhật thông tin tài khoản' });
       }
     } catch (err) {
-      console.warn('Update profile error:', getApiErrorMessage(err));
-      setProfileMessage({ type: 'error', text: 'Lỗi kết nối máy chủ, vui lòng thử lại sau' });
+      const msg = getApiErrorMessage(err) || 'Lỗi kết nối máy chủ, vui lòng thử lại sau';
+      console.warn('Update profile error:', msg);
+      setProfileMessage({ type: 'error', text: msg });
     } finally {
       setProfileLoading(false);
     }
@@ -2549,7 +2550,7 @@ export default function ProfilePage() {
                                           discount_amount: order.discount_amount,
                                           total_order: order.total_order,
                                           items: (order.items || []).map((it) => {
-                                            const unitPrice = Number(it.order_price || 0);
+                                            const lineTotal = Number(it.order_price || 0);
                                             const qty = Number(it.quantity || 1);
                                             const title = it.combo_id
                                               ? it.combo?.combo_name || 'Combo'
@@ -2559,7 +2560,7 @@ export default function ProfilePage() {
                                             return {
                                               name: title,
                                               quantity: qty,
-                                              totalPrice: unitPrice * qty,
+                                              totalPrice: lineTotal,
                                               note: it.order_item_note,
                                             };
                                           }),

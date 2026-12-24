@@ -1,10 +1,12 @@
 // Customer management page
 "use client";
 
-import { api } from "@/lib/api";
+import { api, getApiErrorMessage } from "@/lib/api";
 import { useEffect, useState } from "react";
 import dayjs from "dayjs";
 import { Badge } from "@/components/ui/badge";
+import { Lock, Unlock } from "lucide-react";
+import { toast } from "sonner";
 
 interface Customer {
   user_id: number | string | null;
@@ -133,6 +135,36 @@ export default function CustomersPage() {
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
   const [activeCustomer, setActiveCustomer] = useState<Customer | null>(null);
+  const [statusTarget, setStatusTarget] = useState<Customer | null>(null);
+  const [updatingStatus, setUpdatingStatus] = useState(false);
+
+  const handleToggleCustomerStatus = async () => {
+    if (!statusTarget || statusTarget.user_id === null) return;
+    const nextStatus = !statusTarget.user_status;
+    setUpdatingStatus(true);
+    try {
+      const res = await api.patch(`/api/admin/customers/${statusTarget.user_id}/status`, {
+        user_status: nextStatus,
+      });
+      setCustomers((prev) =>
+        prev.map((item) =>
+          item.user_id === statusTarget.user_id ? { ...item, user_status: nextStatus } : item
+        )
+      );
+      setCustomerStats((prev) => ({
+        ...prev,
+        locked: Math.max(0, prev.locked + (nextStatus ? -1 : 1)),
+      }));
+      toast.success(
+        res.data?.message || (nextStatus ? "Đã mở khóa tài khoản khách hàng" : "Đã tạm khóa tài khoản khách hàng")
+      );
+      setStatusTarget(null);
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, "Không thể cập nhật trạng thái tài khoản"));
+    } finally {
+      setUpdatingStatus(false);
+    }
+  };
 
   useEffect(() => {
     api
@@ -182,7 +214,7 @@ export default function CustomersPage() {
         <div className="rounded-2xl border border-stroke bg-white p-5 shadow-xs dark:border-dark-3 dark:bg-gray-dark">
           <p className="text-xs font-bold uppercase tracking-wider text-amber-600">Tài khoản tạm khóa</p>
           <p className="mt-2 text-2xl font-black text-amber-600">
-            {(customerStats.locked || customers.filter((c) => !c.user_status).length).toLocaleString("vi-VN")} tài khoản
+            {customerStats.locked.toLocaleString("vi-VN")} tài khoản
           </p>
           <p className="mt-1 text-xs text-gray-400">Tài khoản đang bị giới hạn quyền truy cập</p>
         </div>
@@ -298,12 +330,45 @@ export default function CustomersPage() {
                       {c.created_at ? dayjs(c.created_at).format("DD/MM/YYYY") : "N/A"}
                     </td>
                     <td className="whitespace-nowrap px-2.5 py-2.5 xl:px-3.5 text-center">
-                      <button
-                        onClick={() => setActiveCustomer(c)}
-                        className="rounded-lg bg-indigo-500 px-2.5 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-600 cursor-pointer"
-                      >
-                        Xem đơn hàng
-                      </button>
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          onClick={() => setActiveCustomer(c)}
+                          className="inline-flex w-[104px] items-center justify-center rounded-lg bg-indigo-500 px-2.5 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-600 cursor-pointer"
+                        >
+                          Xem đơn hàng
+                        </button>
+                        {c.user_id !== null ? (
+                          <button
+                            type="button"
+                            onClick={() => setStatusTarget(c)}
+                            title={c.user_status ? "Tạm khóa tài khoản" : "Mở khóa tài khoản"}
+                            className={`inline-flex w-[88px] items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                              c.user_status
+                                ? "border-red-200 bg-red-50 text-red-600 hover:bg-red-100 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-400"
+                                : "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-400"
+                            }`}
+                          >
+                            {c.user_status ? (
+                              <>
+                                <Lock className="size-3.5" />
+                                <span>Khóa</span>
+                              </>
+                            ) : (
+                              <>
+                                <Unlock className="size-3.5" />
+                                <span>Mở khóa</span>
+                              </>
+                            )}
+                          </button>
+                        ) : (
+                          <span
+                            className="inline-flex w-[88px] items-center justify-center text-xs text-gray-300 select-none dark:text-gray-600"
+                            title="Khách vãng lai chưa có tài khoản"
+                          >
+                            —
+                          </span>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -338,6 +403,54 @@ export default function CustomersPage() {
       </div>
 
       <CustomerOrdersModal customer={activeCustomer} onClose={() => setActiveCustomer(null)} />
+
+      {statusTarget && (
+        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 p-3 sm:p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-stroke bg-white p-5 sm:p-6 shadow-xl dark:border-dark-3 dark:bg-gray-dark">
+            <h2 className="text-base sm:text-lg font-bold text-dark dark:text-white">
+              {statusTarget.user_status ? "Tạm khóa tài khoản khách hàng" : "Mở khóa tài khoản khách hàng"}
+            </h2>
+            <p className="mt-2.5 text-sm leading-relaxed text-gray-600 dark:text-gray-300">
+              {statusTarget.user_status ? (
+                <>
+                  Khách hàng <strong className="text-dark dark:text-white">{statusTarget.username || statusTarget.email}</strong> sẽ
+                  không thể đăng nhập hoặc sử dụng tài khoản cho đến khi được mở khóa lại. Toàn bộ lịch sử đơn hàng vẫn được bảo toàn.
+                </>
+              ) : (
+                <>
+                  Mở khóa cho khách hàng{" "}
+                  <strong className="text-dark dark:text-white">{statusTarget.username || statusTarget.email}</strong> để có thể
+                  đăng nhập và đặt hàng trở lại?
+                </>
+              )}
+            </p>
+            <div className="mt-5 flex justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={updatingStatus}
+                onClick={() => setStatusTarget(null)}
+                className="rounded-lg border border-stroke px-4 py-2 text-xs sm:text-sm font-medium text-dark transition hover:bg-gray-50 disabled:opacity-50 dark:border-dark-3 dark:text-white dark:hover:bg-dark-2 cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={updatingStatus}
+                onClick={handleToggleCustomerStatus}
+                className={`rounded-lg px-4 py-2 text-xs sm:text-sm font-semibold text-white transition disabled:opacity-60 cursor-pointer ${
+                  statusTarget.user_status ? "bg-red-600 hover:bg-red-700" : "bg-emerald-600 hover:bg-emerald-700"
+                }`}
+              >
+                {updatingStatus
+                  ? "Đang xử lý..."
+                  : statusTarget.user_status
+                    ? "Xác nhận khóa"
+                    : "Xác nhận mở khóa"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

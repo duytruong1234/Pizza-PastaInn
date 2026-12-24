@@ -64,7 +64,7 @@ export default function ComboSuggestion({ dishIds }: ComboSuggestionProps) {
           setActiveIndex(0);
         }
       } catch (err) {
-        console.error('Error fetching combo suggestions:', err);
+        console.warn('Error fetching combo suggestions:', err);
       } finally {
         setLoading(false);
       }

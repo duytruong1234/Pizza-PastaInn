@@ -680,14 +680,17 @@ export const getHistoryBasedSuggestions = async (userId: number, limit = 6) => {
     for (const combo of relatedCombos) {
       if (addedCombos >= 2) break;
       if (isStrictlyVegUser) {
-        const vegCompatible = combo.groups.every((g) =>
-          g.combo_items.some((ci) => {
-            const d = ci.dish_price?.dish;
-            if (!d) return false;
-            const isDrink = normalizeCategory(d.category?.category_name || d.dish_name) === 'Drink';
-            return d.dish_type === 'chay' || isDrink;
-          })
-        );
+        const nonEmptyGroups = combo.groups.filter((g) => g.combo_items.length > 0);
+        const vegCompatible =
+          nonEmptyGroups.length > 0 &&
+          nonEmptyGroups.every((g) =>
+            g.combo_items.some((ci) => {
+              const d = ci.dish_price?.dish;
+              if (!d) return false;
+              const isDrink = normalizeCategory(d.category?.category_name || d.dish_name) === 'Drink';
+              return d.dish_type === 'chay' || isDrink;
+            })
+          );
         if (!vegCompatible) continue;
       }
 

@@ -1645,18 +1645,14 @@ async function main() {
   console.log(`   -> Da dong bo lai daily_dish_sale: ${totalSyncedDailyRows} ban ghi.`);
 
   // ---------------------------------------------------------------------------
-  // BUOC 8: Dong bo bang vouchers (PostgreSQL) va tb_transactions
+  // BUOC 8: Dong bo nguon cau hinh vouchers.json va tb_transactions
   // ---------------------------------------------------------------------------
-  console.log('7. Dong bo bang vouchers (PostgreSQL) va lich su VietQR MBBank...');
+  console.log('7. Dong bo nguon cau hinh vouchers.json va lich su VietQR MBBank...');
 
   const currentVouchers = await VoucherService.loadVouchers();
   for (const v of currentVouchers) {
     if (voucherUsageCounts[v.code] !== undefined) {
-      await prisma.$executeRawUnsafe(
-        `UPDATE vouchers SET used_count = $1 WHERE voucher_id = $2`,
-        voucherUsageCounts[v.code],
-        v.voucher_id
-      );
+      await VoucherService.setVoucherUsedCount(v.voucher_id, voucherUsageCounts[v.code]);
     }
   }
 

@@ -136,12 +136,13 @@ export default function TopRatedDishes({ initialDishes }: { initialDishes?: Dish
     const fetchTopRated = async () => {
       try {
         const res = await fetch(`${API_BASE}/recommendations/top-rated`);
+        if (!res.ok) return;
         const json = await res.json();
         if (json.success && json.data) {
           setDishes(json.data);
         }
       } catch (error) {
-        console.error('Failed to fetch top rated dishes:', error);
+        console.warn('Failed to fetch top rated dishes:', error);
       } finally {
         setIsLoading(false);
       }

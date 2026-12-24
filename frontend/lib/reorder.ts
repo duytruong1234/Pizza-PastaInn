@@ -55,7 +55,8 @@ export async function reorderOrderItems(orderItems: any[]): Promise<number> {
 
   for (const item of orderItems) {
     const qty = Math.max(1, Number(item.quantity) || 1);
-    const unitPrice = Number(item.order_price) || 0;
+    const lineTotal = Math.max(0, Number(item.order_price) || 0);
+    const unitPrice = Math.round(lineTotal / qty);
     const isCombo = Boolean(item.combo_id);
     const isHalfHalf = Boolean(item.is_half_half);
 
@@ -78,7 +79,7 @@ export async function reorderOrderItems(orderItems: any[]): Promise<number> {
         .filter(Boolean) as ComboSelectionData[];
 
       const comboItemsDisplay = (item.combos || []).map((c: any) => ({
-        dish_name: c.is_half_half
+        name: c.is_half_half
           ? `Pizza Nửa - Nửa (${(c.halves || []).map((h: any) => h.dish?.dish_name).filter(Boolean).join(' + ')})`
           : c.dish_price?.dish?.dish_name || 'Món trong combo',
         size: c.dish_price?.size?.size_name,
