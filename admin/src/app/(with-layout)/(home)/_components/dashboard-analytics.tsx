@@ -865,58 +865,506 @@ export function DashboardAnalytics() {
   ]);
 
   const handlePrintReport = () => {
-    if (!activeScope) return;
-    const rowsHtml = availableYears
-      .map((yr) => {
-        const qArr = activeScope.monthlyQtyByYear?.[yr] || Array(12).fill(0);
-        const totalQ = qArr.reduce((s, v) => s + v, 0);
-        const totalR = activeScope.yearlyRevTotals?.[yr] || 0;
-        const cells = qArr
-          .map(
-            (v) =>
-              `<td style="padding:6px;border:1px solid #ddd;text-align:center">${formatInt(v)}</td>`
+    if (!activeScope || !data) return;
+
+    const escapeHtml = (str: string) =>
+      String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+
+    const yr = selectedYear;
+    const yearsSorted = [...availableYears].sort((a, b) => a - b);
+    const yrIdx = yearsSorted.indexOf(yr);
+    const prevYr = yrIdx > 0 ? yearsSorted[yrIdx - 1] : null;
+
+    const isAllScope = selectedScopeKey === "all";
+    const isSingleDish = selectedScopeKey.startsWith("dish_");
+
+    const scopeDishes = (data.dishes || []).filter((d) => {
+      if (selectedScopeKey === "all") return true;
+      if (selectedScopeKey === "diet_man") return d.dish_type !== "chay";
+      if (selectedScopeKey === "diet_chay") return d.dish_type === "chay";
+      if (isSingleDish) return `dish_${d.dish_id}` === selectedScopeKey;
+      const grp = data.categoryAnalytics?.find((c) => c.key === selectedScopeKey);
+      return grp?.categoryId != null ? d.category_id === grp.categoryId : true;
+    });
+
+    const mainCategories = (data.categoryAnalytics || []).filter(
+      (c) => c.groupType === "category"
+    );
+
+    const fmtPct = (v: number | null) => {
+      if (v === null || !Number.isFinite(v)) return "-";
+      const sign = v > 0 ? "+" : "";
+      return `${sign}${formatDecimal(v)}%`;
+    };
+
+    const qArr = activeScope.monthlyQtyByYear?.[yr] || Array(12).fill(0);
+    const rArr = activeScope.monthlyRevByYear?.[yr] || Array(12).fill(0);
+    const oArr = data.overallOrdersByYear?.[yr] || Array(12).fill(0);
+
+    const totalQ = qArr.reduce((s, v) => s + (v || 0), 0);
+    const totalR =
+      activeScope.yearlyRevTotals?.[yr] ||
+      rArr.reduce((s, v) => s + (v || 0), 0);
+    const totalO = data.yearlyOrdersTotals?.[yr] || 0;
+    const activeMonthsCount = qArr.filter((v) => v > 0).length || 1;
+
+    const prevQ =
+      prevYr != null
+        ? (activeScope.monthlyQtyByYear?.[prevYr] || Array(12).fill(0)).reduce(
+            (s, v) => s + (v || 0),
+            0
           )
-          .join("");
+        : 0;
+    const prevR =
+      prevYr != null ? activeScope.yearlyRevTotals?.[prevYr] || 0 : 0;
+    const yoyQ = prevQ > 0 ? ((totalQ - prevQ) / prevQ) * 100 : null;
+    const yoyR = prevR > 0 ? ((totalR - prevR) / prevR) * 100 : null;
+
+    let peakIdx = 0;
+    let peakVal = -1;
+    let lowIdx = 0;
+    let lowVal = Number.MAX_SAFE_INTEGER;
+    qArr.forEach((v, mi) => {
+      if (v > peakVal) {
+        peakVal = v;
+        peakIdx = mi;
+      }
+      if (v > 0 && v < lowVal) {
+        lowVal = v;
+        lowIdx = mi;
+      }
+    });
+    if (lowVal === Number.MAX_SAFE_INTEGER) lowIdx = 0;
+
+    // 1. Bảng kê chi tiết 12 tháng
+    const monthlyRowsHtml = MONTH_LABELS.map((_, mi) => {
+      const mq = qArr[mi] || 0;
+      const mr = rArr[mi] || 0;
+      const mo = oArr[mi] || 0;
+      const shareQ = totalQ > 0 ? (mq / totalQ) * 100 : 0;
+      const prevMq = mi > 0 ? qArr[mi - 1] || 0 : 0;
+      const mom =
+        mi > 0 && prevMq > 0 && mq > 0
+          ? ((mq - prevMq) / prevMq) * 100
+          : null;
+      let note = "";
+      if (mq > 0 && mi === peakIdx) note = "Cao nhất năm";
+      else if (mq > 0 && mi === lowIdx) note = "Thấp nhất năm";
+      else if (mq === 0) note = "Chưa phát sinh";
+
+      return `<tr>
+        <td class="ctr">${mi + 1}</td>
+        <td>Tháng ${String(mi + 1).padStart(2, "0")}/${yr}</td>
+        <td class="num">${formatInt(mq)}</td>
+        <td class="num">${formatInt(mr)}</td>
+        ${isAllScope ? `<td class="num">${formatInt(mo)}</td>` : ""}
+        <td class="num">${formatDecimal(shareQ)}%</td>
+        <td class="num">${fmtPct(mom)}</td>
+        <td>${note}</td>
+      </tr>`;
+    }).join("");
+
+    // Bảng tổng hợp 4 Quý (dạng bảng truyền thống gọn gàng)
+    const quarterNames = ["Quý I (T01 - T03)", "Quý II (T04 - T06)", "Quý III (T07 - T09)", "Quý IV (T10 - T12)"];
+    const quarterRowsHtml = [0, 1, 2, 3]
+      .map((qi) => {
+        const mStart = qi * 3;
+        const qq = (qArr[mStart] || 0) + (qArr[mStart + 1] || 0) + (qArr[mStart + 2] || 0);
+        const qr = (rArr[mStart] || 0) + (rArr[mStart + 1] || 0) + (rArr[mStart + 2] || 0);
+        const qo = (oArr[mStart] || 0) + (oArr[mStart + 1] || 0) + (oArr[mStart + 2] || 0);
+        const qShare = totalR > 0 ? (qr / totalR) * 100 : 0;
         return `<tr>
-          <td style="padding:6px;border:1px solid #ddd;font-weight:700">Năm ${yr}</td>
-          ${cells}
-          <td style="padding:6px;border:1px solid #ddd;font-weight:700;text-align:right">${formatInt(totalQ)} phần</td>
-          <td style="padding:6px;border:1px solid #ddd;font-weight:700;text-align:right">${formatCompactCurrency(totalR)}</td>
+          <td>${quarterNames[qi]}</td>
+          <td class="num">${formatInt(qq)}</td>
+          <td class="num">${formatInt(qr)}</td>
+          ${isAllScope ? `<td class="num">${formatInt(qo)}</td>` : ""}
+          <td class="num">${formatDecimal(qShare)}%</td>
         </tr>`;
       })
       .join("");
 
-    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Báo cáo Phân tích Bán hàng</title>
+    // 2. Bảng tổng hợp theo danh mục
+    const yearCatSectionHtml =
+      isAllScope && mainCategories.length > 0
+        ? `<h3>2. Tổng hợp doanh số theo danh mục sản phẩm năm ${yr}</h3>
+           <table>
+             <thead>
+               <tr>
+                 <th style="width:38px">STT</th>
+                 <th class="left">Danh mục</th>
+                 <th>Số món</th>
+                 <th>Sản lượng (phần)</th>
+                 <th>Tỷ trọng SL</th>
+                 <th>Doanh thu (VNĐ)</th>
+                 <th>Tỷ trọng DT</th>
+                 <th>So với ${prevYr ?? "năm trước"}</th>
+               </tr>
+             </thead>
+             <tbody>
+               ${mainCategories
+                 .map((cat, ci) => {
+                   const cq = cat.yearlyTotals?.[yr] || 0;
+                   const cr = cat.yearlyRevenueTotals?.[yr] || 0;
+                   const pcq = prevYr != null ? cat.yearlyTotals?.[prevYr] || 0 : 0;
+                   const cyoy = pcq > 0 ? ((cq - pcq) / pcq) * 100 : null;
+                   return `<tr>
+                     <td class="ctr">${ci + 1}</td>
+                     <td>${escapeHtml(cat.label)}</td>
+                     <td class="ctr">${cat.dishesCount}</td>
+                     <td class="num">${formatInt(cq)}</td>
+                     <td class="num">${totalQ > 0 ? formatDecimal((cq / totalQ) * 100) : "0,0"}%</td>
+                     <td class="num">${formatInt(cr)}</td>
+                     <td class="num">${totalR > 0 ? formatDecimal((cr / totalR) * 100) : "0,0"}%</td>
+                     <td class="num">${fmtPct(cyoy)}</td>
+                   </tr>`;
+                 })
+                 .join("")}
+               <tr class="total-row">
+                 <td colspan="3" class="ctr bold">Tổng cộng</td>
+                 <td class="num bold">${formatInt(totalQ)}</td>
+                 <td class="num bold">100,0%</td>
+                 <td class="num bold">${formatInt(totalR)}</td>
+                 <td class="num bold">100,0%</td>
+                 <td class="num bold">${fmtPct(yoyQ)}</td>
+               </tr>
+             </tbody>
+           </table>`
+        : "";
+
+    // 3. Bảng chi tiết từng món ăn trong năm
+    const rankedDishes = [...scopeDishes]
+      .filter((d) => (d.yearlyTotals?.[yr] || 0) > 0)
+      .sort((a, b) => (b.yearlyTotals?.[yr] || 0) - (a.yearlyTotals?.[yr] || 0));
+
+    const dishBreakdownHtml =
+      !isSingleDish && rankedDishes.length > 0
+        ? `<h3>${isAllScope ? "3" : "2"}. Bảng chi tiết sản lượng và doanh thu theo từng món năm ${yr} (${rankedDishes.length} món)</h3>
+           <table>
+             <thead>
+               <tr>
+                 <th style="width:36px">STT</th>
+                 <th>Mã món</th>
+                 <th class="left">Tên món ăn</th>
+                 <th class="left">Danh mục</th>
+                 <th>Đơn giá (VNĐ)</th>
+                 <th>Sản lượng</th>
+                 <th>Doanh thu (VNĐ)</th>
+                 <th>Tỷ trọng</th>
+                 <th>So ${prevYr ?? "trước"}</th>
+               </tr>
+             </thead>
+             <tbody>
+               ${rankedDishes
+                 .map((d, di) => {
+                   const dq = d.yearlyTotals?.[yr] || 0;
+                   const dr = d.yearlyRevenueTotals?.[yr] || 0;
+                   const pdq = prevYr != null ? d.yearlyTotals?.[prevYr] || 0 : 0;
+                   const dyoy = pdq > 0 ? ((dq - pdq) / pdq) * 100 : null;
+                   const dShare = totalQ > 0 ? (dq / totalQ) * 100 : 0;
+                   return `<tr>
+                     <td class="ctr">${di + 1}</td>
+                     <td class="ctr">${formatDishCode(d.dish_id)}</td>
+                     <td>${escapeHtml(d.dish_name)}</td>
+                     <td>${escapeHtml(d.category_name)}</td>
+                     <td class="num">${formatInt(d.unitPrice)}</td>
+                     <td class="num">${formatInt(dq)}</td>
+                     <td class="num">${formatInt(dr)}</td>
+                     <td class="num">${formatDecimal(dShare)}%</td>
+                     <td class="num">${fmtPct(dyoy)}</td>
+                   </tr>`;
+                 })
+                 .join("")}
+               <tr class="total-row">
+                 <td colspan="5" class="ctr bold">Tổng cộng năm ${yr}</td>
+                 <td class="num bold">${formatInt(totalQ)}</td>
+                 <td class="num bold">${formatInt(totalR)}</td>
+                 <td class="num bold">100,0%</td>
+                 <td class="num bold">${fmtPct(yoyQ)}</td>
+               </tr>
+             </tbody>
+           </table>`
+        : "";
+
+    // File Excel (.csv UTF-8 BOM)
+    const csvLines: string[] = [];
+    const csvCell = (val: string | number) =>
+      `"${String(val ?? "").replace(/"/g, '""')}"`;
+
+    csvLines.push(
+      [`BAO CAO DOANH SO BAN HANG NAM ${yr}`, `Pham vi: ${activeScope.title}`]
+        .map(csvCell)
+        .join(",")
+    );
+    csvLines.push("");
+    csvLines.push(
+      [
+        "Tháng",
+        "Sản lượng (phần)",
+        "Doanh thu (VNĐ)",
+        ...(isAllScope ? ["Số đơn hàng"] : []),
+      ]
+        .map(csvCell)
+        .join(",")
+    );
+    for (let m = 0; m < 12; m++) {
+      csvLines.push(
+        [
+          `T${String(m + 1).padStart(2, "0")}/${yr}`,
+          qArr[m] || 0,
+          Math.round(rArr[m] || 0),
+          ...(isAllScope ? [oArr[m] || 0] : []),
+        ]
+          .map(csvCell)
+          .join(",")
+      );
+    }
+
+    if (!isSingleDish && rankedDishes.length > 0) {
+      csvLines.push("");
+      csvLines.push([`CHI TIET TUNG MON AN NAM ${yr}`].map(csvCell).join(","));
+      csvLines.push(
+        [
+          "STT",
+          "Mã món",
+          "Tên món",
+          "Danh mục",
+          "Đơn giá (VNĐ)",
+          ...MONTH_LABELS.map((m) => `SL ${m}`),
+          `Tổng SL ${yr}`,
+          `Tổng doanh thu ${yr} (VNĐ)`,
+        ]
+          .map(csvCell)
+          .join(",")
+      );
+      rankedDishes.forEach((d, di) => {
+        const mq = d.monthlyByYear?.[yr] || Array(12).fill(0);
+        csvLines.push(
+          [
+            di + 1,
+            formatDishCode(d.dish_id),
+            d.dish_name,
+            d.category_name,
+            Math.round(d.unitPrice || 0),
+            ...mq.map((v) => v || 0),
+            d.yearlyTotals?.[yr] || 0,
+            Math.round(d.yearlyRevenueTotals?.[yr] || 0),
+          ]
+            .map(csvCell)
+            .join(",")
+        );
+      });
+    }
+
+    const csvEncoded = encodeURIComponent("\uFEFF" + csvLines.join("\r\n"));
+    const now = new Date();
+    const dd = String(now.getDate()).padStart(2, "0");
+    const mm = String(now.getMonth() + 1).padStart(2, "0");
+    const yyyy = now.getFullYear();
+
+    const html = `<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8">
+      <title>Báo cáo doanh số bán hàng năm ${yr} - Pizza Genie</title>
       <style>
-        body{font-family:'Segoe UI',Tahoma,sans-serif;padding:24px;color:#111}
-        h1{font-size:20px;text-align:center;margin-bottom:4px}
-        p.sub{text-align:center;color:#555;font-size:13px;margin-bottom:20px}
-        table{width:100%;border-collapse:collapse;font-size:12px;margin-top:12px}
-        th{background:#f1f5f9;padding:8px 6px;border:1px solid #cbd5e1}
-      </style></head><body>
-      <h1>BÁO CÁO PHÂN TÍCH DỮ LIỆU BÁN HÀNG (2023 – 2026)</h1>
-      <p class="sub">Pizza Genie • Phạm vi: ${activeScope.title}</p>
+        @page { size: A4 portrait; margin: 14mm 14mm; }
+        * { box-sizing: border-box; }
+        body {
+          font-family: "Times New Roman", Times, serif;
+          margin: 0; padding: 18px 28px 36px;
+          color: #000; background: #fff;
+          font-size: 13px; line-height: 1.4;
+        }
+        .toolbar {
+          display: flex; align-items: center; justify-content: space-between;
+          background: #f3f4f6; border: 1px solid #d1d5db;
+          padding: 8px 14px; margin-bottom: 18px;
+          font-family: Arial, sans-serif; font-size: 12.5px;
+        }
+        .toolbar-actions { display: flex; gap: 8px; }
+        .btn {
+          border: 1px solid #9ca3af; background: #fff; color: #111;
+          padding: 5px 12px; font-size: 12px; font-weight: 600;
+          cursor: pointer; text-decoration: none;
+        }
+        .btn:hover { background: #e5e7eb; }
+        .btn-main { background: #111; color: #fff; border-color: #111; }
+        .btn-main:hover { background: #333; }
+        .letterhead {
+          display: flex; justify-content: space-between; align-items: flex-start;
+          margin-bottom: 14px; font-size: 12.5px;
+        }
+        .lh-left { font-weight: 700; text-transform: uppercase; line-height: 1.45; }
+        .lh-left small { display: block; font-weight: 400; text-transform: none; }
+        .lh-right { text-align: right; line-height: 1.45; }
+        .doc-title { text-align: center; margin: 8px 0 14px; }
+        .doc-title h1 { font-size: 18px; margin: 0 0 4px; text-transform: uppercase; letter-spacing: 0.3px; }
+        .doc-title p { margin: 0; font-style: italic; font-size: 13px; }
+        .summary-line {
+          width: 100%; border-collapse: collapse; margin: 10px 0 14px; font-size: 12.5px;
+        }
+        .summary-line td {
+          border: 1px solid #000; padding: 6px 9px; vertical-align: top;
+        }
+        .summary-line .lbl { display: block; font-size: 11.5px; }
+        .summary-line .val { font-size: 14px; font-weight: 700; }
+        h3 {
+          font-size: 13.5px; font-weight: 700; margin: 16px 0 6px;
+          text-transform: none;
+        }
+        table {
+          width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 4px;
+        }
+        th, td {
+          border: 1px solid #000; padding: 4.5px 6px;
+        }
+        th {
+          background: #efefef; font-weight: 700; text-align: center;
+        }
+        .left { text-align: left; }
+        .ctr { text-align: center; }
+        .num { text-align: right; white-space: nowrap; }
+        .bold { font-weight: 700; }
+        .total-row td { background: #f5f5f5; font-weight: 700; }
+        .sign-wrap { margin-top: 22px; page-break-inside: avoid; }
+        .sign-date { text-align: right; font-style: italic; margin-bottom: 10px; font-size: 12.5px; }
+        .sign-row { display: flex; justify-content: space-between; }
+        .sign-box { width: 44%; text-align: center; font-size: 12.5px; }
+        .sign-box .role { font-weight: 700; text-transform: uppercase; }
+        .sign-box .hint { font-style: italic; font-size: 11.5px; margin-bottom: 54px; }
+        @media print {
+          body { padding: 0; }
+          .no-print { display: none !important; }
+          tr { page-break-inside: avoid; break-inside: avoid; }
+          thead { display: table-header-group; }
+        }
+      </style>
+    </head><body>
+      <div class="toolbar no-print">
+        <div><b>Xem trước bản in:</b> Báo cáo doanh số năm ${yr} (${escapeHtml(activeScope.title)})</div>
+        <div class="toolbar-actions">
+          <button class="btn btn-main" onclick="window.print()">In / Lưu PDF</button>
+          <a class="btn" download="BaoCao_DoanhSo_Nam_${yr}.csv" href="data:text/csv;charset=utf-8,${csvEncoded}">Xuất Excel (.csv)</a>
+          <button class="btn" onclick="window.close()">Đóng</button>
+        </div>
+      </div>
+
+      <div class="letterhead">
+        <div class="lh-left">
+          CỬA HÀNG PIZZA GENIE
+          <small>Hệ thống đặt Pizza trực tuyến &amp; quản trị bán hàng</small>
+        </div>
+        <div class="lh-right">
+          <div>Mã báo cáo: <b>BC-BH-${yr}</b></div>
+          <div>Ngày xuất: ${dd}/${mm}/${yyyy}</div>
+        </div>
+      </div>
+
+      <div class="doc-title">
+        <h1>BÁO CÁO KẾT QUẢ BÁN HÀNG NĂM ${yr}</h1>
+        <p>Phạm vi: ${escapeHtml(activeScope.title)} &nbsp;|&nbsp; Kỳ dữ liệu: ${activeMonthsCount}/12 tháng năm ${yr}</p>
+      </div>
+
+      <table class="summary-line">
+        <tr>
+          <td>
+            <span class="lbl">Tổng sản lượng năm ${yr}</span>
+            <span class="val">${formatInt(totalQ)} phần</span>
+            <div>${prevYr ? `So với năm ${prevYr}: ${fmtPct(yoyQ)}` : "Năm mốc đầu kỳ"}</div>
+          </td>
+          <td>
+            <span class="lbl">Tổng doanh thu năm ${yr}</span>
+            <span class="val">${formatCurrency(totalR)}</span>
+            <div>${prevYr ? `So với năm ${prevYr}: ${fmtPct(yoyR)}` : "Năm mốc đầu kỳ"}</div>
+          </td>
+          <td>
+            <span class="lbl">${isAllScope ? `Tổng đơn hoàn tất năm ${yr}` : `Bình quân mỗi tháng`}</span>
+            <span class="val">${isAllScope ? `${formatInt(totalO)} đơn` : `${formatInt(Math.round(totalQ / activeMonthsCount))} phần`}</span>
+            <div>${isAllScope && totalO > 0 ? `Bình quân: ${formatCurrency(totalR / totalO)} / đơn` : `Bình quân: ${formatCurrency(totalR / activeMonthsCount)} / tháng`}</div>
+          </td>
+          <td>
+            <span class="lbl">Tháng cao nhất / thấp nhất</span>
+            <span class="val">${MONTH_LABELS[peakIdx]} (${formatInt(peakVal)} phần)</span>
+            <div>Thấp nhất: ${MONTH_LABELS[lowIdx]} (${formatInt(qArr[lowIdx] || 0)} phần)</div>
+          </td>
+        </tr>
+      </table>
+
+      <h3>1. Bảng kê sản lượng và doanh thu theo 12 tháng năm ${yr}</h3>
       <table>
         <thead>
           <tr>
-            <th>Năm</th>
-            ${MONTH_LABELS.map((m) => `<th>${m}</th>`).join("")}
-            <th>Tổng sản lượng</th>
-            <th>Tổng doanh thu</th>
+            <th style="width:38px">STT</th>
+            <th class="left">Tháng</th>
+            <th>Sản lượng (phần)</th>
+            <th>Doanh thu (VNĐ)</th>
+            ${isAllScope ? "<th>Số đơn hàng</th>" : ""}
+            <th>Tỷ trọng năm</th>
+            <th>So tháng trước</th>
+            <th class="left">Ghi chú</th>
           </tr>
         </thead>
-        <tbody>${rowsHtml}</tbody>
+        <tbody>
+          ${monthlyRowsHtml}
+          <tr class="total-row">
+            <td colspan="2" class="ctr bold">Tổng cộng năm ${yr}</td>
+            <td class="num bold">${formatInt(totalQ)}</td>
+            <td class="num bold">${formatInt(totalR)}</td>
+            ${isAllScope ? `<td class="num bold">${formatInt(totalO)}</td>` : ""}
+            <td class="num bold">100,0%</td>
+            <td class="num bold">${fmtPct(yoyQ)}</td>
+            <td>TB ${formatInt(Math.round(totalQ / activeMonthsCount))} phần/tháng</td>
+          </tr>
+        </tbody>
       </table>
-      <script>window.onload = () => window.print();</script>
+
+      <h3>1b. Tổng hợp theo 4 Quý năm ${yr}</h3>
+      <table>
+        <thead>
+          <tr>
+            <th class="left">Quý</th>
+            <th>Sản lượng (phần)</th>
+            <th>Doanh thu (VNĐ)</th>
+            ${isAllScope ? "<th>Số đơn hàng</th>" : ""}
+            <th>Tỷ trọng doanh thu</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${quarterRowsHtml}
+        </tbody>
+      </table>
+
+      ${yearCatSectionHtml}
+      ${dishBreakdownHtml}
+
+      <div class="sign-wrap">
+        <div class="sign-date">TP. Hồ Chí Minh, ngày ${dd} tháng ${mm} năm ${yyyy}</div>
+        <div class="sign-row">
+          <div class="sign-box">
+            <div class="role">Người lập biểu</div>
+            <div class="hint">(Ký, ghi rõ họ tên)</div>
+          </div>
+          <div class="sign-box">
+            <div class="role">Quản lý cửa hàng</div>
+            <div class="hint">(Ký, đóng dấu)</div>
+          </div>
+        </div>
+      </div>
     </body></html>`;
 
-    const w = window.open("", "_blank", "width=1000,height=720");
+    const w = window.open("", "_blank", "width=1020,height=800");
     if (w) {
+      w.document.open();
       w.document.write(html);
       w.document.close();
+    } else {
+      toast.error(
+        "Trình duyệt đang chặn cửa sổ bật lên, vui lòng cho phép popup để xem báo cáo"
+      );
     }
   };
-
   return (
     <section className="space-y-5">
       {/* 1. Thanh Bộ Lọc Ngang */}
@@ -1034,7 +1482,7 @@ export function DashboardAnalytics() {
               className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50 dark:border-dark-3 dark:bg-dark-2 dark:text-white"
             >
               <Printer className="size-3.5" />
-              <span>Xuất báo cáo</span>
+              <span>Xuất báo cáo {selectedYear}</span>
             </button>
           </div>
         </div>
